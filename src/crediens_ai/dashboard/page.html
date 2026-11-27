@@ -68,6 +68,10 @@
     .attribution-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; padding: 0; list-style: none; }
     .attribution-list li { padding: 8px 10px; border-radius: 6px; background: #eef5f8; font-size: 12px; }
     .attribution-list strong { display: block; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .local-attribution-chart { min-height: 100px; overflow-x: auto; margin: 8px 0; }
+    .local-attribution-chart svg { display: block; width: 100%; min-width: 560px; height: auto; }
+    .local-attribution-chart text { fill: var(--ink); font: 12px "Segoe UI", sans-serif; }
+    .local-attribution-chart .zero-line { stroke: #718692; stroke-width: 1.5; }
     .result-caveat { color: var(--muted); font-size: 11px; }
     .spinner { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border: 2px solid #9db7c4; border-top-color: var(--blue); border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -2px; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -103,6 +107,22 @@
     .module-tag { border: 0; border-radius: 5px; padding: 5px 8px; background: #eaf1f5; color: var(--navy); font-size: 11px; font-weight: 600; cursor: pointer; }
     .module-tag:hover, .module-tag:focus-visible { background: #d8e9f0; outline: 2px solid var(--blue); outline-offset: 2px; }
     .empty-state { padding: 16px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 13px; }
+    .analytics-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-bottom: 14px; }
+    .analytics-controls label { min-width: 150px; margin: 0; }
+    .analytics-controls button { min-height: 36px; }
+    .analytics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; }
+    .analytics-card { min-width: 0; margin: 0; padding: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+    .analytics-card h3 { margin: 0 0 8px; }
+    .analytics-card p { margin: 0 0 8px; }
+    .analytics-chart { min-height: 210px; overflow-x: auto; }
+    .analytics-chart svg { display: block; width: 100%; min-width: 300px; height: auto; }
+    .analytics-chart text { fill: var(--ink); font: 12px "Segoe UI", sans-serif; }
+    .analytics-chart .axis { stroke: #b8c6ce; stroke-width: 1; }
+    .analytics-chart .gridline { stroke: #e5ebef; stroke-width: 1; }
+    .analytics-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 8px 0 0; padding: 0; list-style: none; }
+    .analytics-legend li { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+    .legend-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 2px; }
+    .analytics-empty { display: grid; min-height: 190px; place-items: center; padding: 18px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center; font-size: 13px; }
     .scan-metric-table input, .scan-metric-table select { min-width: 120px; }
     .upload-dropzone { display: grid; place-items: center; min-height: 150px; margin: 12px 0; padding: 20px; border: 2px dashed #91aab8; border-radius: 10px; background: #f8fbfc; text-align: center; }
     .upload-dropzone.dragover { border-color: var(--blue); background: #eaf5f8; }
@@ -123,9 +143,134 @@
     .badge.high, .badge.non_compliant { background: #fce9e9; color: var(--red); }
     .badge.medium, .badge.review_required { background: #fff2d9; color: var(--amber); }
     .badge.low, .badge.compliant { background: #e5f4eb; color: var(--green); }
+    :root {
+      --ink: #172b3b;
+      --muted: #647789;
+      --line: #e0e8ed;
+      --paper: #fff;
+      --canvas: #f4f7f9;
+      --blue: #176f8d;
+      --navy: #102b3c;
+      --blue-soft: #eaf4f7;
+      --shadow: 0 8px 24px #14384c0b;
+      font-family: Inter, "Segoe UI", Arial, sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+    body { min-width: 320px; background: var(--canvas); }
+    .app-shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar {
+      position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh;
+      padding: 23px 15px 16px; background: #102b3c; color: #eaf2f6;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 0 10px 24px; }
+    .brand-mark {
+      display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px;
+      background: #1c7893; color: white; font-size: 15px; font-weight: 800; letter-spacing: -.04em;
+    }
+    .brand h1 { margin: 0; color: #fff; font-size: 16px; letter-spacing: -.02em; }
+    .brand p { margin: 3px 0 0; color: #9fb3bf; font-size: 11px; }
+    .sidebar-label { padding: 0 11px 9px; color: #8099a7; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    .tabs { display: grid; gap: 5px; margin: 0; padding: 0; border: 0; }
+    .tab {
+      display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px 11px;
+      border: 0; border-radius: 8px; background: transparent; color: #bed0d9;
+      text-align: left; font-size: 13px; font-weight: 550; cursor: pointer;
+    }
+    .tab .nav-index {
+      display: grid; flex: 0 0 25px; width: 25px; height: 25px; place-items: center;
+      border: 1px solid #ffffff24; border-radius: 7px; color: #a9c2ce; font-size: 9px; font-weight: 750;
+    }
+    .tab:hover:not(:disabled) { background: #ffffff10; color: white; }
+    .tab[aria-selected="true"] { border: 0; background: #1b4559; color: #fff; }
+    .tab[aria-selected="true"] .nav-index { border-color: #3a91a8; background: #24738a; color: white; }
+    .tab:disabled { opacity: .43; cursor: not-allowed; }
+    .sidebar-footer { margin-top: auto; padding: 14px 10px 0; border-top: 1px solid #ffffff1a; }
+    .sidebar-footer .demo-label { display: inline-flex; background: #214e47; color: #bce6cf; }
+    .sidebar-footer p { margin: 9px 0 0; color: #9fb3bf; font-size: 11px; line-height: 1.5; }
+    .sidebar-utility { width: 100%; margin-top: 12px; padding: 8px 0 2px; border: 0; background: transparent; color: #d3e2e8; text-align: left; font-size: 11px; cursor: pointer; }
+    .sidebar-utility:hover { color: white; text-decoration: underline; }
+    .app-main { min-width: 0; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 18px;
+      min-height: 82px; padding: 14px clamp(20px, 3.2vw, 48px);
+      border-bottom: 1px solid var(--line); background: #fff; color: var(--ink);
+    }
+    header h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.025em; }
+    header p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+    .header-meta { display: flex; align-items: center; gap: 10px; }
+    .header-meta .demo-label { border: 1px solid #cae5d4; }
+    main { width: min(100%, 1500px); margin: 0 auto; padding: 23px clamp(16px, 3.2vw, 48px) 48px; }
+    .demo-banner { padding: 14px 17px; border-color: #cde4d5; border-radius: 12px; box-shadow: var(--shadow); }
+    .demo-banner p { line-height: 1.5; }
+    .section, .analytics-card, .module-card {
+      border-color: var(--line); border-radius: 12px; box-shadow: var(--shadow);
+    }
+    .section { margin-bottom: 16px; padding: 20px; }
+    .overview-heading { align-items: center; }
+    .overview-heading h2, h2 { font-size: 18px; letter-spacing: -.02em; }
+    .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .card { min-height: 104px; padding: 17px; border-color: var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+    .card .label { font-size: 10px; letter-spacing: .09em; }
+    .card .value { font-size: 25px; letter-spacing: -.03em; }
+    .module-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+    .module-card { position: relative; min-height: 164px; padding: 17px; transition: transform .16s ease, box-shadow .16s ease; }
+    .module-card:hover { transform: translateY(-2px); box-shadow: 0 12px 28px #14384c16; }
+    .service-card-top { display: flex; align-items: flex-start; gap: 11px; margin-bottom: 13px; }
+    .service-card-icon { display: grid; flex: 0 0 36px; width: 36px; height: 36px; place-items: center; border-radius: 10px; background: var(--blue-soft); color: var(--blue); font-size: 11px; font-weight: 800; letter-spacing: .03em; }
+    .module-card h3 { margin: 1px 0 5px; font-size: 14px; }
+    .module-card .service-description { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    .module-tags { gap: 7px; }
+    .module-tag { border: 1px solid #d6e5eb; border-radius: 7px; padding: 7px 9px; background: #f5fafb; color: #20546a; font-size: 11px; }
+    .module-tag:hover, .module-tag:focus-visible { background: #e6f3f6; outline-color: var(--blue); }
+    .panel.active { animation: panel-enter .18s ease-out; }
+    @keyframes panel-enter { from { opacity: .7; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+    .workflow-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin: 16px 0 20px; }
+    .workflow-step { display: flex; align-items: center; gap: 9px; min-height: 52px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fafcfd; color: var(--muted); font-size: 11px; }
+    .workflow-step span { display: grid; flex: 0 0 25px; width: 25px; height: 25px; place-items: center; border-radius: 50%; background: var(--blue-soft); color: var(--blue); font-size: 10px; font-weight: 750; }
+    .fields { gap: 13px; }
+    input, select, textarea { min-height: 42px; border-color: #cad7df; border-radius: 8px; }
+    input:focus, select:focus, textarea:focus, button:focus-visible, summary:focus-visible {
+      outline: 3px solid #2b88a84a; outline-offset: 2px; border-color: var(--blue);
+    }
+    button.primary, button.secondary { min-height: 40px; border-radius: 8px; }
+    button.primary { background: #176f8d; box-shadow: 0 3px 8px #176f8d22; }
+    button.primary:hover:not(:disabled) { background: #125c77; }
+    .upload-dropzone { min-height: 152px; border-color: #91b4c2; border-radius: 12px; background: #f7fbfc; }
+    .upload-dropzone.dragover { border-color: var(--blue); background: #eaf5f8; box-shadow: inset 0 0 0 1px var(--blue); }
+    .result-grid { gap: 12px; }
+    .result-metric { border-radius: 10px; background: #f8fafb; }
+    .risk-score-panel { border-radius: 11px; background: #fff; }
+    .risk-gauge { height: 12px; }
+    .result-explanation { border-radius: 0 9px 9px 0; }
+    .analytics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .analytics-card { padding: 17px; }
+    .analytics-card h3 { font-size: 14px; }
+    .analytics-chart { min-height: 230px; }
+    .workspace-access { margin-top: 18px; border-top-color: var(--line); }
+    .workspace-panel { border-radius: 12px; box-shadow: var(--shadow); }
+    .table-wrap { border: 1px solid var(--line); border-radius: 10px; background: white; }
+    th { background: #f7f9fa; }
+    .empty-state { background: #fbfcfd; }
+    @media (max-width: 1050px) {
+      .app-shell { grid-template-columns: 218px minmax(0, 1fr); }
+      .module-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
     @media (max-width: 760px) {
-      header { padding: 18px 20px; }
-      main { margin-top: 12px; padding: 0 12px 28px; }
+      .app-shell { display: block; }
+      .sidebar { position: sticky; z-index: 20; top: 0; height: auto; padding: 10px 12px 8px; }
+      .brand { padding: 0 4px 9px; }
+      .brand-mark { width: 32px; height: 32px; border-radius: 9px; }
+      .brand h1 { font-size: 14px; }
+      .brand p { font-size: 10px; }
+      .sidebar-label, .sidebar-footer { display: none; }
+      .tabs { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+      .tab { flex: 0 0 auto; width: auto; gap: 7px; padding: 8px 9px; white-space: nowrap; font-size: 11px; }
+      .tab .nav-index { flex-basis: 21px; width: 21px; height: 21px; }
+      header { min-height: 70px; padding: 13px 18px; }
+      header h1 { font-size: 17px; }
+      main { margin: 0 auto; padding: 16px 14px 28px; }
       .connection { align-items: stretch; flex-direction: column; gap: 9px; }
       .connection-form { justify-content: stretch; flex-wrap: wrap; }
       .connection-form input { width: 100%; }
@@ -133,19 +278,50 @@
       .connection-status { margin-left: auto; }
       .demo-banner { align-items: flex-start; flex-direction: column; gap: 8px; }
       .workspace-login { align-items: stretch; flex-direction: column; }
-      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .workflow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .analytics-grid { grid-template-columns: 1fr; }
+      .section { padding: 16px; }
     }
     @media (max-width: 420px) {
       .grid { grid-template-columns: 1fr 1fr; gap: 8px; }
       .card, .section { padding: 12px; }
-      .tab { padding: 9px 10px; font-size: 13px; }
+      .module-grid { grid-template-columns: 1fr; }
+      .workflow-steps { gap: 6px; }
+      .workflow-step { padding: 8px; font-size: 10px; }
+      .header-meta { gap: 0; }
+      .header-meta .demo-label { padding: 5px 7px; font-size: 9px; }
+      .tab { padding: 7px 8px; font-size: 10px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
     }
   </style>
 </head>
 <body>
+  <div class="app-shell">
+  <aside class="sidebar" aria-label="Primary navigation">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">CL</span>
+      <div><h1>CrediLens AI</h1><p>Risk intelligence platform</p></div>
+    </div>
+    <div class="sidebar-label">Workspace</div>
+    <nav class="tabs" role="tablist" aria-label="Dashboard">
+      <button id="tab-overview" class="tab" role="tab" aria-selected="true" aria-controls="overview" tabindex="0" data-panel="overview"><span class="nav-index" aria-hidden="true">01</span>Overview</button>
+      <button id="tab-assessment" class="tab" role="tab" aria-selected="false" aria-controls="assessment" tabindex="-1" data-panel="assessment"><span class="nav-index" aria-hidden="true">02</span>New assessment</button>
+      <button id="tab-project-scanner" class="tab" role="tab" aria-selected="false" aria-controls="project-scanner" tabindex="-1" data-panel="project-scanner"><span class="nav-index" aria-hidden="true">03</span>Project Scanner</button>
+      <button id="tab-audit" class="tab" role="tab" aria-selected="false" aria-controls="audit" tabindex="-1" data-panel="audit" disabled><span class="nav-index" aria-hidden="true">04</span>Assessment history</button>
+      <button id="tab-models" class="tab" role="tab" aria-selected="false" aria-controls="models" tabindex="-1" data-panel="models" disabled><span class="nav-index" aria-hidden="true">05</span>Models &amp; settings</button>
+    </nav>
+    <div class="sidebar-footer">
+      <span class="demo-label">PUBLIC DEMO</span>
+      <p>Sample runs use the real scoring engine and are not saved to private audit history.</p>
+      <button id="open-staff-access" class="sidebar-utility" type="button">Staff workspace access</button>
+    </div>
+  </aside>
+  <div class="app-main">
   <header>
-    <h1>CrediLens AI</h1>
-    <p>Public risk assessment demo · synthetic inputs · real backend scoring</p>
+    <div><h1>Risk intelligence</h1><p>Assess risk, review evidence, and decide what needs attention.</p></div>
+    <div class="header-meta"><span class="demo-label">SYNTHETIC DEMO</span></div>
   </header>
   <main>
     <section class="demo-banner" aria-label="Public demonstration notice">
@@ -155,15 +331,57 @@
       </div>
       <span class="demo-label">SYNTHETIC DEMO</span>
     </section>
-    <nav class="tabs" role="tablist" aria-label="Dashboard">
-      <button class="tab" role="tab" aria-selected="true" data-panel="overview">Overview</button>
-      <button class="tab" role="tab" aria-selected="false" data-panel="assessment">Try an assessment</button>
-      <button class="tab" role="tab" aria-selected="false" data-panel="project-scanner">Project Scanner</button>
-      <button class="tab" role="tab" aria-selected="false" data-panel="audit" disabled>Audit &amp; compliance</button>
-      <button class="tab" role="tab" aria-selected="false" data-panel="models" disabled>Models &amp; configuration</button>
-    </nav>
-    <section id="overview" class="panel active">
+    <section id="overview" class="panel active" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
       <div id="summary-cards" class="grid"></div>
+      <section id="analytics-dashboard" class="section" hidden aria-labelledby="analytics-heading">
+        <div class="overview-heading">
+          <div>
+            <h2 id="analytics-heading">Assessment analytics</h2>
+            <p class="notice">Charts summarize persisted staff assessments only. Public demo runs are not included.</p>
+          </div>
+          <button id="refresh-analytics" class="secondary" type="button">Refresh graphs</button>
+        </div>
+        <div class="analytics-controls">
+          <label for="analytics-start-date">From date<input id="analytics-start-date" type="date"></label>
+          <label for="analytics-end-date">To date<input id="analytics-end-date" type="date"></label>
+          <label for="analytics-interval">Trend interval
+            <select id="analytics-interval">
+              <option value="day">Daily</option>
+              <option value="week">Weekly</option>
+              <option value="month" selected>Monthly</option>
+            </select>
+          </label>
+          <button id="apply-analytics-filters" class="secondary" type="button">Apply filters</button>
+        </div>
+        <div id="analytics-status" class="notice" role="status" aria-live="polite"></div>
+        <div class="analytics-grid">
+          <article class="analytics-card">
+            <h3>Risk distribution</h3>
+            <p class="result-detail">Persisted assessments by reported risk level.</p>
+            <div id="risk-distribution-chart" class="analytics-chart" aria-live="polite"></div>
+          </article>
+          <article class="analytics-card">
+            <h3>Risk comparison</h3>
+            <p class="result-detail">Risk-level counts by service; configured policies can differ.</p>
+            <div id="risk-comparison-chart" class="analytics-chart" aria-live="polite"></div>
+          </article>
+          <article class="analytics-card">
+            <h3>Historical risk trends</h3>
+            <p class="result-detail">Observed assessment counts by interval and risk level.</p>
+            <div id="historical-trends-chart" class="analytics-chart" aria-live="polite"></div>
+          </article>
+          <article class="analytics-card">
+            <h3>Risk severity</h3>
+            <p class="result-detail">Assessment count by service and reported severity.</p>
+            <div id="risk-severity-heatmap" class="analytics-chart" aria-live="polite"></div>
+          </article>
+          <article class="analytics-card">
+            <h3>Feature importance</h3>
+            <p class="result-detail">Mean absolute local SHAP attribution from model-scored assessments only.</p>
+            <div id="feature-importance-chart" class="analytics-chart" aria-live="polite"></div>
+          </article>
+        </div>
+      </section>
       <div class="section">
         <div class="overview-heading">
           <h2>Available risk services</h2>
@@ -178,10 +396,16 @@
         <p class="notice">The API runs the project’s real scoring implementation. Where no trained model is registered, results use the module’s rule-based heuristic and are labelled accordingly. Demo assessments are not written to private audit records.</p>
       </div>
     </section>
-    <section id="assessment" class="panel">
+    <section id="assessment" class="panel" role="tabpanel" aria-labelledby="tab-assessment" tabindex="0">
       <div class="section">
         <h2>Try a risk assessment</h2>
         <p class="notice">Use the sample or enter synthetic test values. This public mode never stores results in the protected workspace.</p>
+        <div class="workflow-steps" aria-label="Assessment steps">
+          <div class="workflow-step"><span>1</span>Choose a service</div>
+          <div class="workflow-step"><span>2</span>Add records or answers</div>
+          <div class="workflow-step"><span>3</span>Review extracted values</div>
+          <div class="workflow-step"><span>4</span>Run assessment</div>
+        </div>
         <form id="assessment-form">
           <div class="fields">
             <div><label for="industry">Industry</label><select id="industry" required></select></div>
@@ -218,7 +442,7 @@
         <div id="assessment-result" aria-live="polite" aria-atomic="true"></div>
       </div>
     </section>
-    <section id="project-scanner" class="panel">
+    <section id="project-scanner" class="panel" role="tabpanel" aria-labelledby="tab-project-scanner" tabindex="0">
       <div class="section">
         <h2>Upload files for a first look</h2>
         <p class="notice">Choose up to 3 related files. We inspect file contents without running code, tests, scripts, installers, or builds. Uploads and results are not saved to private audit history. Do not upload secrets or sensitive personal information.</p>
@@ -243,20 +467,20 @@
         <div id="project-scan-result" aria-live="polite"></div>
       </div>
     </section>
-    <section id="audit" class="panel">
+    <section id="audit" class="panel" role="tabpanel" aria-labelledby="tab-audit" tabindex="0">
       <div class="section">
-        <h2>Audit trail</h2>
+        <h2>Assessment history</h2>
         <p class="notice">Connect with an analyst API key to view audit and compliance records.</p>
         <div class="actions"><button id="refresh-audits" class="secondary" type="button">Refresh</button></div>
         <div id="audit-table" class="table-wrap empty-state">Connect with an analyst API key to load audit records.</div>
       </div>
       <div id="audit-detail" class="section" hidden></div>
     </section>
-    <section id="models" class="panel">
+    <section id="models" class="panel" role="tabpanel" aria-labelledby="tab-models" tabindex="0">
       <div id="model-details" class="section"><h2>Models &amp; configuration</h2><p class="notice">Connect with an analyst API key to load model information.</p></div>
     </section>
     <p id="page-error" class="error" role="alert"></p>
-    <details class="workspace-access">
+    <details id="staff-access" class="workspace-access">
       <summary>Staff workspace access — private history and reviewer tools</summary>
       <div class="workspace-panel">
         <p class="notice">Private audit records, review decisions, and model configuration remain protected. Enter a configured staff API key only when you need these features; it is held in memory for this page and is not saved in browser storage.</p>
@@ -274,6 +498,8 @@
       </div>
     </details>
   </main>
+  </div>
+  </div>
   <script>
     const apiKeyInput = document.getElementById("api-key");
     const connectButton = document.getElementById("connect");
@@ -360,7 +586,7 @@
     function makeAuditTable(records, target) {
       if (records.length === 0) {
         target.classList.add("empty-state");
-        setText(target, "No assessments recorded yet. Run your first assessment from the Assessment tab.");
+        setText(target, "No assessments recorded yet. Run an assessment to build your private history.");
         return;
       }
       target.classList.remove("empty-state");
@@ -424,6 +650,314 @@
       });
     }
 
+    const RISK_LEVELS = ["LOW", "MEDIUM", "HIGH"];
+    const riskChartColors = { LOW: "#16804c", MEDIUM: "#a86700", HIGH: "#ba3434" };
+    const chartNamespace = "http://www.w3.org/2000/svg";
+
+    function chartElement(name, attributes = {}) {
+      const element = document.createElementNS(chartNamespace, name);
+      Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
+      return element;
+    }
+
+    function chartText(svg, x, y, value, className = "") {
+      const text = chartElement("text", { x, y });
+      if (className) text.setAttribute("class", className);
+      text.textContent = String(value);
+      svg.appendChild(text);
+      return text;
+    }
+
+    function chartTooltip(element, text) {
+      const title = chartElement("title");
+      title.textContent = text;
+      element.appendChild(title);
+      element.setAttribute("tabindex", "0");
+      element.setAttribute("aria-label", text);
+      return element;
+    }
+
+    function chartLegend(container, labels) {
+      if (!labels.length) return;
+      const legend = document.createElement("ul");
+      legend.className = "analytics-legend";
+      labels.forEach(({ label, color }) => {
+        const item = document.createElement("li");
+        const swatch = document.createElement("span");
+        swatch.className = "legend-swatch";
+        swatch.style.backgroundColor = color;
+        const text = document.createElement("span");
+        setText(text, label);
+        item.append(swatch, text);
+        legend.appendChild(item);
+      });
+      container.appendChild(legend);
+    }
+
+    function chartSvg(target, width, height, label) {
+      target.replaceChildren();
+      target.classList.remove("empty-state");
+      const svg = chartElement("svg", {
+        viewBox: `0 0 ${width} ${height}`,
+        role: "img",
+        "aria-label": label,
+        preserveAspectRatio: "xMidYMid meet"
+      });
+      target.appendChild(svg);
+      return svg;
+    }
+
+    function chartEmpty(target, message) {
+      target.replaceChildren();
+      target.classList.remove("empty-state");
+      const empty = document.createElement("div");
+      empty.className = "analytics-empty";
+      setText(empty, message);
+      target.appendChild(empty);
+    }
+
+    function renderRiskDistribution(graph) {
+      const target = document.getElementById("risk-distribution-chart");
+      if (graph.status !== "AVAILABLE" || !graph.items.length) {
+        chartEmpty(target, "No persisted risk assessments are available for this selection.");
+        return;
+      }
+      const svg = chartSvg(target, 360, 220, "Donut chart showing persisted assessments by risk level");
+      const total = graph.total;
+      const centerX = 180;
+      const centerY = 108;
+      const radius = 68;
+      const circumference = 2 * Math.PI * radius;
+      let offset = 0;
+      graph.items.forEach(({ risk_level: level, count }) => {
+        const length = circumference * count / total;
+        const circle = chartElement("circle", {
+          cx: centerX,
+          cy: centerY,
+          r: radius,
+          fill: "none",
+          stroke: riskChartColors[level] || "#536579",
+          "stroke-width": 32,
+          "stroke-dasharray": `${length} ${circumference - length}`,
+          "stroke-dashoffset": -offset,
+          transform: `rotate(-90 ${centerX} ${centerY})`
+        });
+        chartTooltip(circle, `${level}: ${count} of ${total} assessments (${(count / total * 100).toFixed(1)}%)`);
+        svg.appendChild(circle);
+        offset += length;
+      });
+      chartText(svg, centerX, centerY - 2, total, "donut-total");
+      chartText(svg, centerX, centerY + 18, "assessments");
+      chartLegend(target, graph.items.map(({ risk_level: level, count }) => ({
+        label: `${level} (${count})`,
+        color: riskChartColors[level] || "#536579"
+      })));
+    }
+
+    function renderRiskComparison(graph) {
+      const target = document.getElementById("risk-comparison-chart");
+      if (graph.status !== "AVAILABLE" || !graph.items.length) {
+        chartEmpty(target, "No persisted service assessments are available for comparison.");
+        return;
+      }
+      const width = 900;
+      const rowHeight = 42;
+      const top = 18;
+      const height = top + graph.items.length * rowHeight + 20;
+      const svg = chartSvg(target, width, height, "Stacked bar chart comparing risk-level counts by service");
+      const barStart = 250;
+      const barWidth = 570;
+      const maxCount = Math.max(1, ...graph.items.map((item) => item.assessment_count));
+      graph.items.forEach((item, index) => {
+        const y = top + index * rowHeight;
+        chartText(svg, 6, y + 20, `${item.industry} / ${item.risk_type}`);
+        let x = barStart;
+        RISK_LEVELS.forEach((level) => {
+          const count = item.risk_levels[level] || 0;
+          if (!count) return;
+          const segmentWidth = barWidth * count / maxCount;
+          const rect = chartElement("rect", {
+            x, y: y + 4, width: segmentWidth, height: 23, rx: 2,
+            fill: riskChartColors[level] || "#536579"
+          });
+          chartTooltip(rect, `${item.industry} / ${item.risk_type} — ${level}: ${count} assessments`);
+          svg.appendChild(rect);
+          x += segmentWidth;
+        });
+        chartText(svg, Math.min(x + 8, width - 58), y + 21, String(item.assessment_count));
+      });
+      chartLegend(target, RISK_LEVELS.map((level) => ({ label: level, color: riskChartColors[level] })));
+    }
+
+    function renderHistoricalTrends(graph) {
+      const target = document.getElementById("historical-trends-chart");
+      if (graph.status !== "AVAILABLE" || !graph.items.length) {
+        chartEmpty(target, "No persisted assessment history is available for this selection.");
+        return;
+      }
+      const width = 900;
+      const height = 280;
+      const left = 58;
+      const right = 18;
+      const top = 20;
+      const bottom = 48;
+      const plotWidth = width - left - right;
+      const plotHeight = height - top - bottom;
+      const maxCount = Math.max(1, ...graph.items.flatMap((item) => RISK_LEVELS.map((level) => item.risk_levels[level] || 0)));
+      const tickStep = Math.max(1, Math.ceil(maxCount / 4));
+      const svg = chartSvg(target, width, height, `${graph.interval} line chart of historical assessment counts by risk level`);
+      for (let count = 0; count <= maxCount; count += tickStep) {
+        const y = top + plotHeight - (count / maxCount) * plotHeight;
+        svg.appendChild(chartElement("line", { x1: left, y1: y, x2: width - right, y2: y, class: "gridline" }));
+        chartText(svg, left - 12, y + 4, count);
+      }
+      svg.appendChild(chartElement("line", { x1: left, y1: top, x2: left, y2: top + plotHeight, class: "axis" }));
+      svg.appendChild(chartElement("line", { x1: left, y1: top + plotHeight, x2: width - right, y2: top + plotHeight, class: "axis" }));
+      const xAt = (index) => graph.items.length === 1
+        ? left + plotWidth / 2
+        : left + index * plotWidth / (graph.items.length - 1);
+      const labelStep = Math.max(1, Math.ceil(graph.items.length / 8));
+      graph.items.forEach((item, index) => {
+        if (index % labelStep === 0 || index === graph.items.length - 1) {
+          chartText(svg, xAt(index), height - 20, item.period, "trend-period");
+        }
+      });
+      RISK_LEVELS.forEach((level) => {
+        const points = graph.items.map((item, index) => ({
+          x: xAt(index),
+          y: top + plotHeight - ((item.risk_levels[level] || 0) / maxCount) * plotHeight,
+          count: item.risk_levels[level] || 0,
+          period: item.period
+        }));
+        const path = chartElement("path", {
+          d: points.map((point, index) => `${index ? "L" : "M"} ${point.x} ${point.y}`).join(" "),
+          fill: "none",
+          stroke: riskChartColors[level],
+          "stroke-width": 3
+        });
+        svg.appendChild(path);
+        points.forEach((point) => {
+          const circle = chartElement("circle", {
+            cx: point.x, cy: point.y, r: 4, fill: riskChartColors[level]
+          });
+          chartTooltip(circle, `${point.period} — ${level}: ${point.count} assessments`);
+          svg.appendChild(circle);
+        });
+      });
+      chartLegend(target, RISK_LEVELS.map((level) => ({ label: level, color: riskChartColors[level] })));
+    }
+
+    function renderRiskHeatmap(graph) {
+      const target = document.getElementById("risk-severity-heatmap");
+      if (graph.status !== "AVAILABLE" || !graph.items.length) {
+        chartEmpty(target, "No persisted risk-severity records are available for this selection.");
+        return;
+      }
+      const left = 240;
+      const columnWidth = 155;
+      const rowHeight = 42;
+      const width = left + columnWidth * RISK_LEVELS.length;
+      const top = 34;
+      const height = top + graph.items.length * rowHeight + 8;
+      const maxCount = Math.max(1, ...graph.items.flatMap((item) => RISK_LEVELS.map((level) => item.risk_levels[level] || 0)));
+      const svg = chartSvg(target, width, height, "Heatmap of assessment counts by service and risk severity");
+      RISK_LEVELS.forEach((level, column) => chartText(svg, left + column * columnWidth + 8, 22, level));
+      graph.items.forEach((item, row) => {
+        const y = top + row * rowHeight;
+        chartText(svg, 6, y + 23, `${item.industry} / ${item.risk_type}`);
+        RISK_LEVELS.forEach((level, column) => {
+          const count = item.risk_levels[level] || 0;
+          const rect = chartElement("rect", {
+            x: left + column * columnWidth,
+            y,
+            width: columnWidth - 5,
+            height: rowHeight - 5,
+            rx: 4,
+            fill: count ? riskChartColors[level] : "#edf1f3",
+            "fill-opacity": count ? 0.2 + 0.8 * count / maxCount : 1
+          });
+          chartTooltip(rect, `${item.industry} / ${item.risk_type} — ${level}: ${count} assessments`);
+          svg.appendChild(rect);
+          const label = chartText(svg, left + column * columnWidth + 10, y + 23, count);
+          label.style.fill = count / maxCount > 0.5 ? "#ffffff" : "#142737";
+        });
+      });
+    }
+
+    function renderFeatureImportance(graph) {
+      const target = document.getElementById("feature-importance-chart");
+      if (graph.status !== "AVAILABLE" || !graph.items.length) {
+        chartEmpty(target, "Feature importance is unavailable: no persisted model assessments with local SHAP attribution were found.");
+        return;
+      }
+      const width = 900;
+      const rowHeight = 38;
+      const top = 12;
+      const height = top + graph.items.length * rowHeight + 14;
+      const svg = chartSvg(target, width, height, "Horizontal bars of mean absolute local SHAP feature importance");
+      const barStart = 270;
+      const barWidth = 565;
+      const maxValue = Math.max(Number.EPSILON, ...graph.items.map((item) => item.mean_absolute_contribution));
+      graph.items.forEach((item, index) => {
+        const y = top + index * rowHeight;
+        chartText(svg, 6, y + 21, item.feature);
+        const length = barWidth * item.mean_absolute_contribution / maxValue;
+        const rect = chartElement("rect", {
+          x: barStart, y: y + 4, width: length, height: 22, rx: 3, fill: "#176a8a"
+        });
+        chartTooltip(
+          rect,
+          `${item.feature}: mean absolute SHAP contribution ${item.mean_absolute_contribution.toFixed(5)} across ${item.records_explained} assessments`
+        );
+        svg.appendChild(rect);
+        chartText(svg, Math.min(barStart + length + 8, width - 58), y + 21, item.mean_absolute_contribution.toFixed(4));
+      });
+    }
+
+    function renderAnalyticsGraphs(data) {
+      renderRiskDistribution(data.risk_distribution);
+      renderRiskComparison(data.risk_comparison);
+      renderHistoricalTrends(data.historical_trends);
+      renderRiskHeatmap(data.risk_severity_heatmap);
+      renderFeatureImportance(data.feature_importance);
+      const dateDescription = data.filters.start_date || data.filters.end_date
+        ? `Date range ${data.filters.start_date || "earliest"} to ${data.filters.end_date || "latest"}`
+        : "All available dates";
+      setText(
+        document.getElementById("analytics-status"),
+        `${data.assessments_with_risk_level} persisted assessments with risk levels · ${dateDescription} · Trend interval: ${data.filters.interval}`
+      );
+    }
+
+    async function loadAnalyticsGraphs() {
+      const dashboard = document.getElementById("analytics-dashboard");
+      dashboard.hidden = false;
+      const status = document.getElementById("analytics-status");
+      status.className = "notice";
+      setText(status, "Loading analytics from persisted audit records…");
+      const parameters = new URLSearchParams();
+      const start = document.getElementById("analytics-start-date").value;
+      const end = document.getElementById("analytics-end-date").value;
+      if (start) parameters.set("start_date", start);
+      if (end) parameters.set("end_date", end);
+      parameters.set("interval", document.getElementById("analytics-interval").value);
+      try {
+        const data = await workspaceApi(`/api/analytics/graphs?${parameters.toString()}`);
+        renderAnalyticsGraphs(data);
+      } catch (error) {
+        status.className = "error";
+        setText(status, `Unable to load analytics: ${error.message || error}`);
+        [
+          "risk-distribution-chart",
+          "risk-comparison-chart",
+          "historical-trends-chart",
+          "risk-severity-heatmap",
+          "feature-importance-chart"
+        ].forEach((id) => chartEmpty(document.getElementById(id), "Analytics could not be loaded. Refresh after checking workspace access."));
+        throw error;
+      }
+    }
+
     async function loadCatalog() {
       const target = document.getElementById("module-catalog");
       try {
@@ -443,25 +977,118 @@
           ["History", "Not saved", "Private audit remains protected"]
         ]);
         target.replaceChildren();
-        Object.entries(catalog.modules).forEach(([industry, riskTypes]) => {
+        const serviceCards = [
+          {
+            industry: "BANKING",
+            riskTypes: ["CREDIT"],
+            initials: "CR",
+            title: "Credit Risk",
+            description: "Review borrower information and repayment exposure."
+          },
+          {
+            industry: "BANKING",
+            riskTypes: ["FRAUD"],
+            initials: "FR",
+            title: "Fraud Risk",
+            description: "Assess transaction patterns and potential anomalies."
+          },
+          {
+            industry: "IT",
+            riskTypes: ["PROJECT", "OPERATIONAL"],
+            initials: "IT",
+            title: "IT Project Risk",
+            description: "Review project delivery signals and software operations."
+          },
+          {
+            industry: "IT",
+            riskTypes: ["CYBER"],
+            initials: "CY",
+            title: "Cyber Risk",
+            description: "Review security posture and supported evidence."
+          },
+          {
+            industry: "MANUFACTURING",
+            riskTypes: ["EQUIPMENT"],
+            initials: "EQ",
+            title: "Equipment Risk",
+            description: "Use maintenance and inspection records; skip unknown readings."
+          },
+          {
+            industry: "MANUFACTURING",
+            riskTypes: ["SUPPLY_CHAIN"],
+            initials: "SC",
+            title: "Supply Chain Risk",
+            description: "Review supplier, inventory, and delivery evidence."
+          }
+        ];
+        const renderedServices = new Set();
+        serviceCards.forEach((service) => {
+          const availableRiskTypes = service.riskTypes.filter(
+            (riskType) => (catalog.modules[service.industry] || []).includes(riskType)
+          );
+          if (!availableRiskTypes.length) return;
+          availableRiskTypes.forEach((riskType) => renderedServices.add(`${service.industry}/${riskType}`));
           const card = document.createElement("article");
           card.className = "module-card";
+          const top = document.createElement("div");
+          top.className = "service-card-top";
+          const icon = document.createElement("span");
+          icon.className = "service-card-icon";
+          icon.setAttribute("aria-hidden", "true");
+          setText(icon, service.initials);
+          const titleGroup = document.createElement("div");
           const heading = document.createElement("h3");
-          setText(heading, industry.replaceAll("_", " "));
+          setText(heading, service.title);
+          const description = document.createElement("p");
+          description.className = "service-description";
+          setText(description, service.description);
+          titleGroup.append(heading, description);
+          top.append(icon, titleGroup);
           const tags = document.createElement("div");
           tags.className = "module-tags";
-          riskTypes.forEach((riskType) => {
+          availableRiskTypes.forEach((riskType) => {
             const tag = document.createElement("button");
             tag.className = "module-tag module-select";
             tag.type = "button";
-            tag.setAttribute("aria-label", `Try ${industry} ${riskType.replaceAll("_", " ")} assessment`);
-            setText(tag, riskType.replaceAll("_", " "));
+            tag.setAttribute("aria-label", `Start ${service.industry} ${riskType.replaceAll("_", " ")} assessment`);
+            setText(
+              tag,
+              availableRiskTypes.length > 1
+                ? riskType.replaceAll("_", " ")
+                : "Start assessment"
+            );
+            tag.addEventListener("click", () => selectModule(service.industry, riskType));
+            tags.appendChild(tag);
+          });
+          card.append(top, tags);
+          target.appendChild(card);
+        });
+        const additionalModules = Object.entries(catalog.modules).flatMap(
+          ([industry, riskTypes]) => riskTypes
+            .filter((riskType) => !renderedServices.has(`${industry}/${riskType}`))
+            .map((riskType) => ({ industry, riskType }))
+        );
+        if (additionalModules.length) {
+          const card = document.createElement("article");
+          card.className = "module-card";
+          const heading = document.createElement("h3");
+          setText(heading, "Additional risk modules");
+          const description = document.createElement("p");
+          description.className = "service-description";
+          setText(description, "Other modules available in this deployment.");
+          const tags = document.createElement("div");
+          tags.className = "module-tags";
+          additionalModules.forEach(({ industry, riskType }) => {
+            const tag = document.createElement("button");
+            tag.className = "module-tag module-select";
+            tag.type = "button";
+            setText(tag, `${industry}: ${riskType.replaceAll("_", " ")}`);
             tag.addEventListener("click", () => selectModule(industry, riskType));
             tags.appendChild(tag);
           });
-          card.append(heading, tags);
+          card.append(heading, description, tags);
           target.appendChild(card);
-        });
+        }
         industrySelect.replaceChildren();
         catalog.industries.forEach((industry) => {
           const option = document.createElement("option");
@@ -1157,7 +1784,7 @@
       workspaceApiKey = apiKeyInput.value;
       try {
         await workspaceApi("/api/config/modules");
-        await Promise.all([loadOverview(), loadAuditTable(), loadModels()]);
+        await Promise.all([loadOverview(), loadAuditTable(), loadModels(), loadAnalyticsGraphs()]);
         document.querySelectorAll('.tab[data-panel="audit"], .tab[data-panel="models"]').forEach((tab) => {
           tab.disabled = false;
         });
@@ -1302,39 +1929,114 @@
         item.appendChild(value);
         factorList.appendChild(item);
       });
-      const explanationData = result.explanation
-        || (result.report && result.report.explanation)
-        || (result.explainability && result.explainability.local);
+      const explanationCandidates = [
+        result.explainability && result.explainability.lime,
+        result.explanation,
+        result.report && result.report.explanation,
+        result.explainability && result.explainability.local
+      ].filter(Boolean);
+      const explanationData = explanationCandidates.find((candidate) => candidate.attribution_available)
+        || explanationCandidates[0];
       const attributionSection = document.createElement("section");
       if (
         explanationData
         && explanationData.attribution_available
-        && explanationData.method === "shap"
+        && ["shap", "lime"].includes(explanationData.method)
         && explanationData.output_scale === "positive_class_probability"
       ) {
         const attributionHeading = document.createElement("h3");
-        setText(attributionHeading, "Local SHAP attribution");
+        setText(
+          attributionHeading,
+          explanationData.method === "shap"
+            ? "Local SHAP feature contributions"
+            : "Local LIME surrogate weights"
+        );
         const attributionNote = document.createElement("p");
         attributionNote.className = "result-detail";
-        setText(attributionNote, "Signed contributions to the model's positive-class probability; positive raises it and negative lowers it. This is not causal evidence.");
-        const attributionList = document.createElement("ul");
-        attributionList.className = "attribution-list";
-        Object.entries(explanationData.feature_contributions || {}).forEach(([name, contribution]) => {
-          const item = document.createElement("li");
-          setText(item, name.replaceAll("_", " "));
-          const value = document.createElement("strong");
-          setText(value, new Intl.NumberFormat(undefined, {
-            signDisplay: "always",
-            maximumFractionDigits: 4
-          }).format(contribution));
-          item.appendChild(value);
-          attributionList.appendChild(item);
-        });
-        attributionSection.append(attributionHeading, attributionNote, attributionList);
-      } else if (explanationData && explanationData.limitation) {
+        setText(
+          attributionNote,
+          explanationData.method === "shap"
+            ? "Bars show signed contributions to this model's positive-class probability; positive raises the model output and negative lowers it. Contributions are checked against the exact returned score, but do not prove causation."
+            : "Bars show signed local-surrogate weights: positive points toward higher predicted risk and negative toward lower predicted risk. The exact model score is shown separately; weights are approximate and not causal."
+        );
+        const attributionChart = document.createElement("div");
+        attributionChart.className = "local-attribution-chart";
+        attributionChart.setAttribute("role", "img");
+        attributionChart.setAttribute(
+          "aria-label",
+          `${explanationData.method.toUpperCase()} signed feature contributions for the current model prediction`
+        );
+        const contributions = Object.entries(explanationData.feature_contributions || {})
+          .filter(([, value]) => Number.isFinite(value))
+          .sort((left, right) => Math.abs(right[1]) - Math.abs(left[1]));
+        if (contributions.length) {
+          const rowHeight = 38;
+          const chartWidth = 860;
+          const chartHeight = 24 + contributions.length * rowHeight;
+          const center = 600;
+          const maxBarWidth = 255;
+          const maxMagnitude = Math.max(...contributions.map(([, value]) => Math.abs(value)), Number.EPSILON);
+          const svg = chartElement("svg", {
+            viewBox: `0 0 ${chartWidth} ${chartHeight}`,
+            role: "img",
+            "aria-label": `${explanationData.method.toUpperCase()} signed attribution values`
+          });
+          svg.appendChild(chartElement("line", {
+            x1: center, y1: 12, x2: center, y2: chartHeight - 8, class: "zero-line"
+          }));
+          const values = explanationData.feature_values || {};
+          contributions.forEach(([name, contribution], index) => {
+            const y = 18 + index * rowHeight;
+            const rawValue = values[name];
+            const labelValue = rawValue === undefined
+              ? name.replaceAll("_", " ")
+              : `${name.replaceAll("_", " ")} = ${String(rawValue)}`;
+            const label = chartText(svg, 6, y + 16, labelValue.length > 42 ? `${labelValue.slice(0, 39)}…` : labelValue);
+            chartTooltip(label, labelValue);
+            const barWidth = maxBarWidth * Math.abs(contribution) / maxMagnitude;
+            const barX = contribution >= 0 ? center : center - barWidth;
+            const bar = chartElement("rect", {
+              x: barX,
+              y,
+              width: Math.max(barWidth, 1),
+              height: 22,
+              rx: 3,
+              fill: contribution >= 0 ? "#ba3434" : "#16804c"
+            });
+            chartTooltip(
+              bar,
+              `${labelValue}: ${contribution >= 0 ? "increases" : "decreases"} the model's local predicted-risk output; signed value ${contribution.toFixed(5)}`
+            );
+            svg.appendChild(bar);
+            chartText(
+              svg,
+              contribution >= 0 ? Math.min(center + barWidth + 6, chartWidth - 68) : Math.max(center - barWidth - 64, 6),
+              y + 16,
+              new Intl.NumberFormat(undefined, {
+                signDisplay: "always",
+                maximumFractionDigits: 4
+              }).format(contribution)
+            );
+          });
+          attributionChart.appendChild(svg);
+        } else {
+          attributionChart.className = "analytics-empty";
+          setText(attributionChart, "No feature contributions were returned.");
+        }
+        const exactValue = document.createElement("p");
+        exactValue.className = "result-detail";
+        setText(
+          exactValue,
+          `Actual model probability: ${String(explanationData.output_value)}${explanationData.method === "lime" ? ` · local surrogate estimate: ${String(explanationData.surrogate_prediction)}` : ` · expected-value baseline: ${String(explanationData.baseline_value)}`}`
+        );
+        attributionSection.append(attributionHeading, attributionNote, attributionChart, exactValue);
+      } else if (explanationData && (explanationData.limitation || explanationData.notes)) {
         const attributionLimitation = document.createElement("p");
         attributionLimitation.className = "result-caveat";
-        setText(attributionLimitation, `Feature attribution unavailable: ${explanationData.limitation}`);
+        setText(
+          attributionLimitation,
+          `Feature attribution unavailable: ${explanationData.limitation || explanationData.notes}`
+        );
         attributionSection.appendChild(attributionLimitation);
       }
       const caveat = document.createElement("p");
@@ -1898,7 +2600,7 @@
             explainability: result.explainability,
             automated_check_status: result.compliance_status
           }, result.audit_id);
-          await Promise.all([loadOverview(), loadAuditTable()]);
+          await Promise.all([loadOverview(), loadAuditTable(), loadAnalyticsGraphs()]);
         } else {
           currentAssessment = await api("/api/demo/assessments", {
             method: "POST",
@@ -1940,23 +2642,59 @@
         tab.disabled = true;
         tab.setAttribute("aria-selected", "false");
       });
-      document.querySelectorAll(".panel").forEach((panel) => panel.classList.toggle("active", panel.id === "overview"));
-      document.querySelector('.tab[data-panel="overview"]').setAttribute("aria-selected", "true");
+      activateDashboardTab(document.querySelector('.tab[data-panel="overview"]'));
       document.getElementById("audit-table").replaceChildren();
       document.getElementById("audit-table").classList.add("empty-state");
       setText(document.getElementById("audit-table"), "Private audit records are hidden until staff sign in.");
       document.getElementById("audit-detail").replaceChildren();
       document.getElementById("audit-detail").hidden = true;
       document.getElementById("model-details").replaceChildren();
+      document.getElementById("analytics-dashboard").hidden = true;
       statusText.textContent = "Workspace closed";
       statusText.className = "notice workspace-status";
       loadCatalog();
     });
-    document.querySelectorAll(".tab").forEach((button) => {
-      button.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach((tab) => tab.setAttribute("aria-selected", String(tab === button)));
-        document.querySelectorAll(".panel").forEach((panel) => panel.classList.toggle("active", panel.id === button.dataset.panel));
+    function activateDashboardTab(button) {
+      if (button.disabled) return;
+      document.querySelectorAll(".tab").forEach((tab) => {
+        const selected = tab === button;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
       });
+      document.querySelectorAll(".panel").forEach((panel) => {
+        panel.classList.toggle("active", panel.id === button.dataset.panel);
+      });
+    }
+
+    const dashboardTabs = Array.from(document.querySelectorAll(".tab"));
+    dashboardTabs.forEach((button) => {
+      button.addEventListener("click", () => activateDashboardTab(button));
+      button.addEventListener("keydown", (event) => {
+        const enabledTabs = dashboardTabs.filter((tab) => !tab.disabled);
+        const currentIndex = enabledTabs.indexOf(button);
+        let nextIndex = currentIndex;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+          nextIndex = (currentIndex + 1) % enabledTabs.length;
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+          nextIndex = (currentIndex - 1 + enabledTabs.length) % enabledTabs.length;
+        } else if (event.key === "Home") {
+          nextIndex = 0;
+        } else if (event.key === "End") {
+          nextIndex = enabledTabs.length - 1;
+        } else {
+          return;
+        }
+        event.preventDefault();
+        const nextTab = enabledTabs[nextIndex];
+        nextTab.focus();
+        activateDashboardTab(nextTab);
+      });
+    });
+    document.getElementById("open-staff-access").addEventListener("click", () => {
+      const access = document.getElementById("staff-access");
+      access.open = true;
+      access.scrollIntoView({ behavior: "smooth", block: "center" });
+      apiKeyInput.focus();
     });
     industrySelect.addEventListener("change", renderRiskTypes);
     riskSelect.addEventListener("change", () => {
@@ -1964,6 +2702,8 @@
       renderServiceUpload();
     });
     document.getElementById("refresh-audits").addEventListener("click", () => loadAuditTable().catch(showWorkspaceError));
+    document.getElementById("refresh-analytics").addEventListener("click", () => loadAnalyticsGraphs().catch(showWorkspaceError));
+    document.getElementById("apply-analytics-filters").addEventListener("click", () => loadAnalyticsGraphs().catch(showWorkspaceError));
     document.getElementById("assessment-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       await runAssessment(false);

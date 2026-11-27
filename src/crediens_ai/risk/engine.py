@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List
 from uuid import uuid4
 
+import numpy as np
 import pandas as pd
 
 from src.crediens_ai.audit.store import AuditStore
@@ -298,28 +299,104 @@ class RiskAssessmentEngine:
             "audit_record_id": payload.get("application_id", "demo-app-001"),
         }
 
-    def explain(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        result = self.evaluate(payload)
+    def explain(
+        self,
+        payload: Dict[str, Any],
+        *,
+        tenant_id: str | None = None,
+    ) -> Dict[str, Any]:
+        reference_data = payload.get("reference_data")
+        assessment_payload = {
+            key: value
+            for key, value in payload.items()
+            if key != "reference_data"
+        }
+        result = self.evaluate(assessment_payload, tenant_id=tenant_id)
         if result.get("status") != "SUCCESS":
             return result
+        explainability = result.get("explainability", {})
+        registered_model = self._registered_models.get(
+            (
+                result["industry"],
+                result["risk_type"],
+                result["model_version"],
+            )
+        )
+        if registered_model is None:
+            lime_result = ExplanationEngine._unavailable(
+                "LIME requires a registered fitted model; heuristic inputs are not feature attributions."
+            )
+        elif reference_data is None:
+            lime_result = ExplanationEngine._unavailable(
+                "LIME requires at least two representative reference_data rows; none were supplied."
+            )
+        else:
+            feature_columns = registered_model["feature_columns"]
+            if not isinstance(reference_data, list) or len(reference_data) < 2:
+                lime_result = ExplanationEngine._unavailable(
+                    "LIME requires at least two representative reference_data rows."
+                )
+            elif any(
+                not isinstance(row, dict)
+                or set(row) != set(feature_columns)
+                for row in reference_data
+            ):
+                lime_result = ExplanationEngine._unavailable(
+                    "Every LIME reference row must contain exactly the registered model features."
+                )
+            else:
+                query_row = {
+                    feature: assessment_payload["data"][feature]
+                    for feature in feature_columns
+                }
+                reference_rows = pd.DataFrame(
+                    [query_row, *reference_data],
+                    columns=feature_columns,
+                )
+                try:
+                    probabilities = np.asarray(
+                        registered_model["model"].predict_proba(reference_rows),
+                        dtype=float,
+                    )
+                    labels = np.argmax(probabilities, axis=1).tolist()
+                except (IndexError, TypeError, ValueError, OverflowError) as error:
+                    lime_result = ExplanationEngine._unavailable(
+                        f"LIME reference data is incompatible with the registered model ({type(error).__name__})."
+                    )
+                else:
+                    lime_result = ExplanationEngine(
+                        registered_model["model"]
+                    ).lime_local(reference_rows, labels)
+        explainability["lime"] = lime_result
         return {
             "assessment_id": result.get("audit_id"),
             "industry": result["industry"],
             "risk_type": result["risk_type"],
             "risk_probability": result["risk_probability"],
             "risk_level": result["risk_level"],
-            "explainability": result.get("explainability", {}),
+            "scoring_method": result["scoring_method"],
+            "explainability": explainability,
             "fairness": result.get("fairness", {}),
         }
 
-    def get_audit_record(self, audit_id: str) -> Dict[str, Any]:
+    def get_audit_record(
+        self,
+        audit_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> Dict[str, Any]:
         try:
-            return self.audit_store.get(audit_id)
+            return self.audit_store.get(audit_id, tenant_id=tenant_id)
         except KeyError:
             return {"status": "NOT_FOUND", "audit_id": audit_id}
 
-    def get_compliance_record(self, audit_id: str) -> Dict[str, Any]:
-        record = self.get_audit_record(audit_id)
+    def get_compliance_record(
+        self,
+        audit_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> Dict[str, Any]:
+        record = self.get_audit_record(audit_id, tenant_id=tenant_id)
         if record.get("status") == "NOT_FOUND":
             return record
         governance = record.get("governance")
@@ -333,8 +410,9 @@ class RiskAssessmentEngine:
         reviewer: str | None = None,
         reviewer_comment: str | None = None,
         final_decision: str | None = None,
+        tenant_id: str | None = None,
     ) -> Dict[str, Any]:
-        record = self.get_audit_record(audit_id)
+        record = self.get_audit_record(audit_id, tenant_id=tenant_id)
         if record.get("status") == "NOT_FOUND":
             return record
 
@@ -360,10 +438,16 @@ class RiskAssessmentEngine:
         }
         record["governance"] = self.compliance_engine.evaluate(compliance_context)
         record["compliance_status"] = record["governance"]["status"]
-        self.audit_store.update(audit_id, record)
+        self.audit_store.update(audit_id, record, tenant_id=tenant_id)
         return record
 
-    def evaluate(self, payload: Dict[str, Any], *, persist_audit: bool = True) -> Dict[str, Any]:
+    def evaluate(
+        self,
+        payload: Dict[str, Any],
+        *,
+        persist_audit: bool = True,
+        tenant_id: str | None = None,
+    ) -> Dict[str, Any]:
         errors = self._validate_inputs(payload)
         if errors:
             return {"status": "INVALID_INPUT", "errors": errors}
@@ -473,7 +557,11 @@ class RiskAssessmentEngine:
         audit_payload = {**payload, "model_version": model_version}
         audit = self._build_audit_record(audit_payload, probability, risk_band, policy)
         audit["scoring_method"] = scoring_method
-        audit_id = self.audit_store.add(audit) if persist_audit else f"demo-{uuid4()}"
+        audit_id = (
+            self.audit_store.add(audit, tenant_id=tenant_id)
+            if persist_audit
+            else f"demo-{uuid4()}"
+        )
         global_explanation = {
             "feature_importance": {},
             "feature_contributions": {},
@@ -558,5 +646,9 @@ class RiskAssessmentEngine:
         assessment["html_report"] = ReportBuilder.build_html_report(assessment)
         assessment["dashboard"] = DashboardApp.build_summary(assessment)
         if persist_audit:
-            self.audit_store.update(audit_id, {**audit, **assessment})
+            self.audit_store.update(
+                audit_id,
+                {**audit, **assessment},
+                tenant_id=tenant_id,
+            )
         return assessment

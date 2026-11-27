@@ -58,13 +58,21 @@ python -m pytest -q
 python start_server.py
 ```
 
+Render installs the hash-locked Linux dependencies from `requirements.lock` and pins Python to 3.13.12. The lock targets 64-bit Linux and should not be used for local Windows installs. To regenerate it after changing `requirements.txt`, use a current uv release:
+
+```bash
+uv pip compile requirements.txt --python-version 3.13 --python-platform x86_64-manylinux_2_17 --generate-hashes --output-file requirements.lock
+```
+
+Review the resolved versions, scan the lock for known vulnerabilities, and verify a Linux-target install before deploying dependency changes.
+
 The IT / PROJECT trainer generates its 400-row synthetic dataset with seed 42 by default. It compares Logistic Regression, Decision Tree, Random Forest, and available LightGBM/XGBoost backends using stratified five-fold tuning on the training split, selects by cross-validated balanced accuracy, then reports final holdout metrics. Numeric features receive training-fold median imputation and standard scaling; categorical features receive most-frequent imputation and one-hot encoding. Class weights are computed from training rows only. The artifact records the synthetic-data hash, generator, label semantics, split/CV settings, preprocessing, package versions, and model comparisons. The generated target is derived from a hand-authored formula and is highly imbalanced; all resulting metrics are pipeline experiments only, not evidence of real-world predictive accuracy. No other module is trained by this command.
 
 ## Public demo and protected workspace
 
 Open `http://127.0.0.1:8000/dashboard` and select any supported industry/module. The public demo loads clearly labelled synthetic sample inputs and submits them to the real assessment engine without an API key. The results page shows the backend score on a 0–1 gauge, the backend category and policy decision, the submitted input values, available attributions, and recommendations. The downloadable JSON report contains those same score/category/decision values, scoring-method label, timestamp, recommendations, and an explanation/attribution availability note. The displayed percentage is rounded for readability; the exact backend probability remains in the report and is also shown on the page. Demo requests are not persisted to private audit history and reports do not include protected workspace records.
 
-Heuristic scores are explicitly identified as rules, not trained-model predictions. Input summaries are not causal feature explanations. Local SHAP attributions are shown only when the registered model and SHAP output explain the same positive-class probability; LIME requires compatible numeric reference data. When those conditions are not met, the response states why attribution is unavailable instead of presenting input magnitudes as contributions. Do not use demonstration output to make real credit, fraud, safety, or other consequential decisions.
+Heuristic scores are explicitly identified as rules, not trained-model predictions. Input summaries are not causal feature explanations. Local SHAP attributions are shown only when the registered model and SHAP output explain the same positive-class probability. LIME requires representative reference rows matching the registered model inputs; numeric and categorical columns are supported. `/api/risk/explain` accepts optional `reference_data` (2–500 rows), which is used only for the local explanation and is excluded from the persisted assessment input. SHAP is preferred for the dashboard's signed attribution chart when available; LIME reports the exact model probability separately from its approximate surrogate weights. When attribution is unavailable, the response states why instead of presenting input magnitudes as contributions. Neither method establishes causation. Do not use demonstration output to make real credit, fraud, safety, or other consequential decisions.
 
 The staff-only workspace is separate at the bottom of the dashboard. It can read private audit history, review records, and model configuration only after an authorized key is entered. The key is held in page memory and is not stored in browser storage. Closing the workspace clears the key and removes displayed private data.
 
@@ -120,8 +128,8 @@ A synthetic example conforming to the stable report schema is in [docs/project-s
 $analystKey = "$([guid]::NewGuid().ToString('N'))$([guid]::NewGuid().ToString('N'))"
 $reviewerKey = "$([guid]::NewGuid().ToString('N'))$([guid]::NewGuid().ToString('N'))"
 $apiKeys = @{}
-$apiKeys[$analystKey] = @{ role = "analyst"; subject = "local-analyst" }
-$apiKeys[$reviewerKey] = @{ role = "reviewer"; subject = "local-reviewer" }
+$apiKeys[$analystKey] = @{ role = "analyst"; subject = "local-analyst"; tenant_id = "local-team" }
+$apiKeys[$reviewerKey] = @{ role = "reviewer"; subject = "local-reviewer"; tenant_id = "local-team" }
 $env:CREDILENS_API_KEYS = $apiKeys | ConvertTo-Json -Compress
 
 # Optional: use a trained artifact or a different audit database.
@@ -129,7 +137,7 @@ $env:CREDILENS_MODEL_ARTIFACT = "models\it\project-risk-v1.joblib"
 # $env:CREDILENS_AUDIT_DB = "C:\data\credilens-audit.sqlite3"
 ```
 
-Restart the server after setting environment variables. Analyst keys can create protected assessments and read reports/audit history. Reviewer and admin keys can also record human outcomes; reviewer identity is derived from the configured key subject.
+Restart the server after setting environment variables. Protected audit records, reports, analytics, summaries, and review actions are scoped to the authenticated key's `tenant_id`. Configure the same trusted `tenant_id` for staff who must share a workspace; if omitted, the key's `subject` is used as its isolated tenant. Client-supplied organization names do not grant access. Analyst keys can create protected assessments and read records in their tenant. Reviewer and admin keys can also record human outcomes in their tenant; reviewer identity is derived from the configured key subject. Existing audit rows created before tenant scoping are kept in the database with no tenant assignment and are intentionally hidden from scoped API queries until an operator verifies and assigns their tenant.
 
 ## Deploy a free prototype on Render
 
@@ -138,18 +146,18 @@ The repository includes a Render Blueprint (`render.yaml`) for a free Python web
 1. Sign in to Render and create a new Blueprint instance.
 2. Connect the private `Harshith59/CrediLens-AI` GitHub repository and select its `main` branch.
 3. Confirm the service plan is **Free**. Do not add a persistent disk or upgrade the service if you need to avoid paid resources.
-4. No API key is required to run the public demonstration. If private staff features are needed, add `CREDILENS_API_KEYS` in the Render service's **Environment** settings as a secret JSON map from keys of at least 32 characters to role/subject objects. Do not put API keys in this repository or share them in chat. Example with placeholders only:
+4. No API key is required to run the public demonstration. If private staff features are needed, add `CREDILENS_API_KEYS` in the Render service's **Environment** settings as a secret JSON map from keys of at least 32 characters to role/subject objects. Do not put API keys in this repository or share them in chat. Example with placeholders only. Keys assigned to the same trusted tenant can collaborate; use distinct tenant IDs to isolate workspaces:
 
    ```json
    {
-     "<analyst-key>": {"role": "analyst", "subject": "render-analyst"},
-     "<reviewer-key>": {"role": "reviewer", "subject": "render-reviewer"}
+     "<analyst-key>": {"role": "analyst", "subject": "render-analyst", "tenant_id": "render-team"},
+     "<reviewer-key>": {"role": "reviewer", "subject": "render-reviewer", "tenant_id": "render-team"}
    }
    ```
 
 5. After deployment, open the generated `https://<service-name>.onrender.com/` URL. The dashboard and public demo work without setting `CREDILENS_API_KEYS`; protected staff endpoints return HTTP 503 until that optional configuration is valid.
 
-The Free plan is intended for prototypes, not production: Render spins down inactive free web services, and their filesystems are ephemeral. This app's SQLite audit history will be lost on restarts, spin-downs, or redeployments. No persistent disk or paid database is configured. Free usage quotas apply; check [Render's current free plan limitations](https://render.com/docs/free) and billing controls before deploying. If the API-key secret is missing or invalid, protected API endpoints return HTTP 503; check that `CREDILENS_API_KEYS` is a JSON object mapping each key (at least 32 characters) to a valid role and non-empty subject.
+The Free plan is intended for prototypes, not production: Render spins down inactive free web services, and their filesystems are ephemeral. This app's SQLite audit history will be lost on restarts, spin-downs, or redeployments. No persistent disk or paid database is configured. Free usage quotas apply; check [Render's current free plan limitations](https://render.com/docs/free) and billing controls before deploying. If the API-key secret is missing or invalid, protected API endpoints return HTTP 503; check that `CREDILENS_API_KEYS` is a JSON object mapping each key (at least 32 characters) to a valid role and non-empty subject. Back up the audit database before deploying the tenant-scope migration and explicitly verify ownership before assigning legacy rows.
 
 ### Manufacturing equipment module status
 
@@ -194,6 +202,7 @@ The service provides:
 - `GET /api/audit/{audit_id}/events`
 - `GET /api/audit/{audit_id}/decision`
 - `POST /api/audit/{audit_id}/review`
+- `GET /api/analytics/graphs?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&interval=month` (protected; optional date and industry/risk-type filters; summarizes persisted assessments only)
 - `GET /api/compliance/{audit_id}`
 - `GET /api/reports/{audit_id}/json`
 - `GET /api/reports/{audit_id}/html`
@@ -202,6 +211,8 @@ The service provides:
 - `GET /api/system/status`
 
 Send the configured key using the `X-API-Key` header for protected endpoints. Prediction input must contain every feature declared by the selected module and no undeclared fields; numeric values must be finite and in range. Invalid schemas return HTTP 422; missing audit IDs return HTTP 404. Public demo requests are bounded by schema validation but do not currently have a distributed rate limiter; configure edge-level rate limiting before promoting the service beyond a low-traffic portfolio demo.
+
+The analytics response supplies risk distribution, per-service risk-level counts, observed-period trends, a risk-severity matrix, and feature importance only where persisted model assessments include available local SHAP values. Empty sources are marked `NO_DATA`; public demo assessments and unpersisted document-extraction previews are excluded. Service risk counts are not directly comparable when their risk policies differ.
 
 Example payload:
 

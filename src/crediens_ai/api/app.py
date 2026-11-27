@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Literal
 from urllib.parse import urlsplit
 
@@ -14,6 +15,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.crediens_ai.analytics import build_graph_payload
 from src.crediens_ai.audit.store import AuditStore
 from src.crediens_ai.dashboard.app import DashboardApp
 from src.crediens_ai.document_extraction import extract_service_documents
@@ -51,6 +53,12 @@ class ExplainRequest(BaseModel):
     risk_type: str = Field(..., description="Risk type")
     data: Dict[str, Any] = Field(default_factory=dict)
     model_version: str | None = None
+    reference_data: list[Dict[str, Any]] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=500,
+        description="Optional representative model-input rows used only for local LIME explanation; not persisted.",
+    )
 
 
 class DemoAssessmentRequest(BaseModel):
@@ -112,12 +120,21 @@ def require_role(required_role: Literal["analyst", "reviewer"]):
                 or principal.get("role") not in {"analyst", "reviewer", "admin"}
                 or not isinstance(principal.get("subject"), str)
                 or not principal["subject"].strip()
+                or (
+                    "tenant_id" in principal
+                    and (
+                        not isinstance(principal["tenant_id"], str)
+                        or not principal["tenant_id"].strip()
+                        or len(principal["tenant_id"].strip()) > 128
+                    )
+                )
             ):
                 raise HTTPException(status_code=503, detail="API authentication configuration is invalid")
             if api_key is not None and secrets.compare_digest(api_key, configured_key):
                 matched_principal = {
                     "role": principal["role"],
                     "subject": principal["subject"],
+                    "tenant_id": principal.get("tenant_id", principal["subject"]).strip(),
                 }
 
         if matched_principal is None:
@@ -750,36 +767,77 @@ def model_info() -> Dict[str, Any]:
     }
 
 
-@app.post("/api/risk/predict", dependencies=[Depends(require_role("analyst"))])
-def predict(payload: RiskRequest) -> Dict[str, Any]:
-    result = engine.evaluate(payload.model_dump())
+@app.get("/api/analytics/graphs")
+def analytics_graphs(
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+    start_date: date | None = None,
+    end_date: date | None = None,
+    interval: Literal["day", "week", "month"] = "month",
+    industry: str | None = Query(default=None, min_length=1, max_length=32),
+    risk_type: str | None = Query(default=None, min_length=1, max_length=32),
+) -> Dict[str, Any]:
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise HTTPException(status_code=422, detail="start_date must be on or before end_date")
+    records = engine.audit_store.list(
+        limit=None,
+        industry=industry.upper() if industry else None,
+        risk_type=risk_type.upper() if risk_type else None,
+        tenant_id=principal["tenant_id"],
+    )
+    return build_graph_payload(
+        records,
+        start_date=start_date,
+        end_date=end_date,
+        interval=interval,
+    )
+
+
+@app.post("/api/risk/predict")
+def predict(
+    payload: RiskRequest,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    result = engine.evaluate(
+        payload.model_dump(),
+        tenant_id=principal["tenant_id"],
+    )
     if result.get("status") == "INVALID_INPUT":
         raise HTTPException(status_code=422, detail=result["errors"])
     return result
 
 
-@app.post("/api/risk/explain", dependencies=[Depends(require_role("analyst"))])
-def explain(payload: ExplainRequest) -> Dict[str, Any]:
-    result = engine.explain(payload.model_dump())
+@app.post("/api/risk/explain")
+def explain(
+    payload: ExplainRequest,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    result = engine.explain(
+        payload.model_dump(),
+        tenant_id=principal["tenant_id"],
+    )
     if result.get("status") == "INVALID_INPUT":
         raise HTTPException(status_code=422, detail=result["errors"])
     return result
 
 
-def _get_record_or_404(audit_id: str) -> Dict[str, Any]:
-    record = engine.get_audit_record(audit_id)
+def _get_record_or_404(audit_id: str, tenant_id: str) -> Dict[str, Any]:
+    record = engine.get_audit_record(audit_id, tenant_id=tenant_id)
     if record.get("status") == "NOT_FOUND":
         raise HTTPException(status_code=404, detail="Audit record not found")
     return record
 
 
-@app.get("/api/risk/{risk_id}", dependencies=[Depends(require_role("analyst"))])
-def get_risk(risk_id: str) -> Dict[str, Any]:
-    return _get_record_or_404(risk_id)
+@app.get("/api/risk/{risk_id}")
+def get_risk(
+    risk_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    return _get_record_or_404(risk_id, principal["tenant_id"])
 
 
-@app.get("/api/audit", dependencies=[Depends(require_role("analyst"))])
+@app.get("/api/audit")
 def list_audits(
+    principal: Dict[str, str] = Depends(require_role("analyst")),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     industry: str | None = None,
@@ -792,6 +850,7 @@ def list_audits(
         industry=industry.upper() if industry else None,
         risk_type=risk_type.upper() if risk_type else None,
         decision=decision.upper() if decision else None,
+        tenant_id=principal["tenant_id"],
     )
     return {
         "items": [
@@ -817,47 +876,75 @@ def list_audits(
             industry=industry.upper() if industry else None,
             risk_type=risk_type.upper() if risk_type else None,
             decision=decision.upper() if decision else None,
+            tenant_id=principal["tenant_id"],
         ),
         "limit": limit,
         "offset": offset,
     }
 
 
-@app.get("/api/audit/{audit_id}", dependencies=[Depends(require_role("analyst"))])
-def get_audit(audit_id: str) -> Dict[str, Any]:
-    return _get_record_or_404(audit_id)
+@app.get("/api/audit/{audit_id}")
+def get_audit(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    return _get_record_or_404(audit_id, principal["tenant_id"])
 
 
-@app.get("/api/audit/{audit_id}/events", dependencies=[Depends(require_role("analyst"))])
-def get_audit_events(audit_id: str) -> Dict[str, Any]:
-    _get_record_or_404(audit_id)
-    return {"audit_id": audit_id, "events": engine.audit_store.events(audit_id)}
+@app.get("/api/audit/{audit_id}/events")
+def get_audit_events(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    _get_record_or_404(audit_id, principal["tenant_id"])
+    return {
+        "audit_id": audit_id,
+        "events": engine.audit_store.events(
+            audit_id,
+            tenant_id=principal["tenant_id"],
+        ),
+    }
 
 
-@app.get("/api/compliance/{audit_id}", dependencies=[Depends(require_role("analyst"))])
-def get_compliance(audit_id: str) -> Dict[str, Any]:
-    _get_record_or_404(audit_id)
-    return engine.get_compliance_record(audit_id)
+@app.get("/api/compliance/{audit_id}")
+def get_compliance(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    _get_record_or_404(audit_id, principal["tenant_id"])
+    return engine.get_compliance_record(
+        audit_id,
+        tenant_id=principal["tenant_id"],
+    )
 
 
-@app.get("/api/reports/{audit_id}/json", dependencies=[Depends(require_role("analyst"))])
-def get_json_report(audit_id: str) -> Dict[str, Any]:
-    record = _get_record_or_404(audit_id)
+@app.get("/api/reports/{audit_id}/json")
+def get_json_report(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    record = _get_record_or_404(audit_id, principal["tenant_id"])
     return ReportBuilder.build_json_report(record)
 
 
-@app.get("/api/reports/{audit_id}/html", dependencies=[Depends(require_role("analyst"))])
-def get_html_report(audit_id: str) -> HTMLResponse:
-    record = _get_record_or_404(audit_id)
+@app.get("/api/reports/{audit_id}/html")
+def get_html_report(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> HTMLResponse:
+    record = _get_record_or_404(audit_id, principal["tenant_id"])
     return HTMLResponse(
         ReportBuilder.build_html_report(record),
         headers={"Cache-Control": "no-store"},
     )
 
 
-@app.get("/api/reports/{audit_id}/png", dependencies=[Depends(require_role("analyst"))])
-def get_png_report(audit_id: str) -> Response:
-    record = _get_record_or_404(audit_id)
+@app.get("/api/reports/{audit_id}/png")
+def get_png_report(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Response:
+    record = _get_record_or_404(audit_id, principal["tenant_id"])
     return Response(
         content=ReportBuilder.build_png_report(record),
         media_type="image/png",
@@ -865,9 +952,12 @@ def get_png_report(audit_id: str) -> Response:
     )
 
 
-@app.get("/api/audit/{audit_id}/decision", dependencies=[Depends(require_role("analyst"))])
-def get_decision(audit_id: str) -> Dict[str, Any]:
-    record = _get_record_or_404(audit_id)
+@app.get("/api/audit/{audit_id}/decision")
+def get_decision(
+    audit_id: str,
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    record = _get_record_or_404(audit_id, principal["tenant_id"])
     return {
         "audit_id": audit_id,
         "status": record.get("status", "SUCCESS"),
@@ -888,18 +978,23 @@ def review_decision(
         reviewer=principal["subject"],
         reviewer_comment=payload.reviewer_comment,
         final_decision=payload.final_decision,
+        tenant_id=principal["tenant_id"],
     )
     if record.get("status") == "NOT_FOUND":
         raise HTTPException(status_code=404, detail="Audit record not found")
     return record
 
 
-@app.get("/api/summary", dependencies=[Depends(require_role("analyst"))])
-def project_summary() -> Dict[str, Any]:
-    records = engine.audit_store.list(limit=1)
+@app.get("/api/summary")
+def project_summary(
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
+    records = engine.audit_store.list(limit=1, tenant_id=principal["tenant_id"])
     return {
-        "total_audits": engine.audit_store.count(),
-        "pending_human_review": engine.audit_store.pending_review_count(),
+        "total_audits": engine.audit_store.count(tenant_id=principal["tenant_id"]),
+        "pending_human_review": engine.audit_store.pending_review_count(
+            tenant_id=principal["tenant_id"]
+        ),
         "total_industries": len(engine.registry.get_supported_industries()),
         "supported_industries": engine.registry.get_supported_industries(),
         "module_count": sum(
@@ -911,14 +1006,18 @@ def project_summary() -> Dict[str, Any]:
     }
 
 
-@app.get("/api/system/status", dependencies=[Depends(require_role("analyst"))])
-def system_status() -> Dict[str, Any]:
+@app.get("/api/system/status")
+def system_status(
+    principal: Dict[str, str] = Depends(require_role("analyst")),
+) -> Dict[str, Any]:
     return {
         "status": "ok",
         "application": "CrediLens AI",
         "version": "0.1.0",
-        "total_audits": engine.audit_store.count(),
-        "pending_human_review": engine.audit_store.pending_review_count(),
+        "total_audits": engine.audit_store.count(tenant_id=principal["tenant_id"]),
+        "pending_human_review": engine.audit_store.pending_review_count(
+            tenant_id=principal["tenant_id"]
+        ),
         "supported_industries": engine.registry.get_supported_industries(),
         "module_count": sum(len(IndustryRegistry.get_risk_types(industry)) for industry in IndustryRegistry.get_supported_industries()),
     }

@@ -4,9 +4,11 @@ services:
     runtime: python
     plan: free
     region: oregon
-    buildCommand: pip install -r requirements.txt
+    buildCommand: python -m pip install --require-hashes -r requirements.lock
     startCommand: python start_server.py
     healthCheckPath: /health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.12"
       - key: PYTHONUNBUFFERED
         value: "1"

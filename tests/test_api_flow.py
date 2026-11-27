@@ -6,8 +6,11 @@ from unittest.mock import patch
 import unittest
 
 import pandas as pd
+from sklearn.compose import ColumnTransformer
 from fastapi.testclient import TestClient
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
 
 from src.crediens_ai.audit.store import AuditStore
 from src.crediens_ai.api.app import app, engine
@@ -28,9 +31,13 @@ class ApiFlowTests(unittest.TestCase):
         self.auth_environment = patch.dict(os.environ, {
             "CREDILENS_API_KEYS": (
                 '{"local-analyst-key-123456789012345678901234":'
-                '{"role":"analyst","subject":"local-analyst"},'
+                '{"role":"analyst","subject":"local-analyst","tenant_id":"local-team"},'
                 '"local-reviewer-key-123456789012345678901234":'
-                '{"role":"reviewer","subject":"local-reviewer"}}'
+                '{"role":"reviewer","subject":"local-reviewer","tenant_id":"local-team"},'
+                '"other-team-analyst-key-12345678901234567890":'
+                '{"role":"analyst","subject":"other-analyst","tenant_id":"other-team"},'
+                '"other-team-reviewer-key-12345678901234567890":'
+                '{"role":"reviewer","subject":"other-reviewer","tenant_id":"other-team"}}'
             ),
         })
         self.auth_environment.start()
@@ -64,6 +71,76 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(explain_response.status_code, 200)
         explain_body = explain_response.json()
         self.assertIn("explainability", explain_body)
+
+    def test_explain_endpoint_uses_unpersisted_reference_data_for_lime(self):
+        feature_columns = [
+            "team_size",
+            "bug_count",
+            "critical_bugs",
+            "pending_tasks",
+            "test_coverage",
+            "technical_debt",
+        ]
+        training_rows = pd.DataFrame([
+            [4, 5, 0, 3, 90, "Low"],
+            [8, 15, 2, 8, 75, "Medium"],
+            [12, 30, 5, 15, 60, "High"],
+            [16, 45, 8, 22, 45, "Critical"],
+            [6, 8, 1, 5, 85, "Low"],
+            [10, 22, 3, 12, 68, "Medium"],
+            [14, 38, 6, 18, 55, "High"],
+            [18, 55, 10, 28, 35, "Critical"],
+        ], columns=feature_columns)
+        model = Pipeline([
+            ("preprocessor", ColumnTransformer([
+                ("categorical", OneHotEncoder(handle_unknown="ignore"), ["technical_debt"]),
+                ("numeric", "passthrough", [name for name in feature_columns if name != "technical_debt"]),
+            ])),
+            ("classifier", RandomForestClassifier(n_estimators=20, random_state=42)),
+        ]).fit(training_rows, [0, 0, 1, 1, 0, 0, 1, 1])
+        previous_models = engine._registered_models
+        engine._registered_models = previous_models.copy()
+        self.addCleanup(setattr, engine, "_registered_models", previous_models)
+        engine.register_model(
+            industry="IT",
+            risk_type="PROJECT",
+            model_version="project-risk-v1",
+            model=model,
+            feature_columns=feature_columns,
+        )
+        assessment_data = {
+            "team_size": 8,
+            "bug_count": 15,
+            "critical_bugs": 2,
+            "pending_tasks": 8,
+            "test_coverage": 75,
+            "technical_debt": "Medium",
+        }
+        reference_data = [
+            {"team_size": 4, "bug_count": 5, "critical_bugs": 0, "pending_tasks": 3, "test_coverage": 90, "technical_debt": "Low"},
+            {"team_size": 12, "bug_count": 30, "critical_bugs": 5, "pending_tasks": 15, "test_coverage": 60, "technical_debt": "High"},
+            {"team_size": 16, "bug_count": 45, "critical_bugs": 8, "pending_tasks": 22, "test_coverage": 45, "technical_debt": "Critical"},
+        ]
+
+        response = self.client.post("/api/risk/explain", json={
+            "industry": "IT",
+            "risk_type": "PROJECT",
+            "data": assessment_data,
+            "reference_data": reference_data,
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        lime = result["explainability"]["lime"]
+        self.assertTrue(lime["attribution_available"], lime["notes"])
+        self.assertEqual(lime["method"], "lime")
+        self.assertAlmostEqual(lime["output_value"], result["risk_probability"])
+        audit_record = engine.get_audit_record(result["assessment_id"])
+        self.assertNotIn("reference_data", audit_record)
+        self.assertNotIn(
+            "reference_data",
+            audit_record["decision_trace"]["input_snapshot"],
+        )
 
     def test_home_redirects_to_dashboard(self):
         response = self.client.get("/", follow_redirects=False)
@@ -104,6 +181,20 @@ class ApiFlowTests(unittest.TestCase):
         self.assertIn('fetch("/api/demo/file-analysis"', dashboard_response.text)
         self.assertIn('setAttribute("role", "meter")', dashboard_response.text)
         self.assertIn("Exact backend value (JSON risk_probability)", dashboard_response.text)
+        self.assertIn('class="app-shell"', dashboard_response.text)
+        self.assertIn('aria-label="Primary navigation"', dashboard_response.text)
+        self.assertIn("Assessment history", dashboard_response.text)
+        self.assertIn("Review extracted values", dashboard_response.text)
+        self.assertIn('data-panel="project-scanner"', dashboard_response.text)
+        for service_name in (
+            "Credit Risk",
+            "Fraud Risk",
+            "IT Project Risk",
+            "Cyber Risk",
+            "Equipment Risk",
+            "Supply Chain Risk",
+        ):
+            self.assertIn(service_name, dashboard_response.text)
 
     def test_public_demo_assessment_uses_real_engine_without_private_audit_writes(self):
         self.client.headers.pop("X-API-Key")
@@ -651,6 +742,72 @@ class ApiFlowTests(unittest.TestCase):
         self.assertTrue(all(item["industry"] == "BANKING" for item in audit_list_response.json()["items"]))
         self.assertEqual(dashboard_response.status_code, 200)
         self.assertIn("CrediLens AI", dashboard_response.text)
+
+    def test_persisted_records_and_aggregates_are_isolated_by_authenticated_tenant(self):
+        assessment = self.client.post("/api/risk/predict", json={
+            "industry": "IT",
+            "risk_type": "PROJECT",
+            "organization": "untrusted-client-organization",
+            "data": {
+                "team_size": 12,
+                "bug_count": 45,
+                "critical_bugs": 8,
+                "pending_tasks": 28,
+                "test_coverage": 61,
+                "technical_debt": "High",
+            },
+        })
+        self.assertEqual(assessment.status_code, 200, assessment.text)
+        audit_id = assessment.json()["audit_id"]
+
+        self.client.headers["X-API-Key"] = "other-team-analyst-key-12345678901234567890"
+        self.assertEqual(self.client.get("/api/audit").json()["total"], 0)
+        self.assertEqual(
+            self.client.get("/api/analytics/graphs").json()["record_count"],
+            0,
+        )
+        self.assertEqual(self.client.get("/api/summary").json()["total_audits"], 0)
+        self.assertEqual(self.client.get(f"/api/audit/{audit_id}").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/risk/{audit_id}").status_code, 404)
+        self.assertEqual(
+            self.client.get(f"/api/audit/{audit_id}/events").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/audit/{audit_id}/decision").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/compliance/{audit_id}").status_code,
+            404,
+        )
+        for report_format in ("json", "html", "png"):
+            self.assertEqual(
+                self.client.get(f"/api/reports/{audit_id}/{report_format}").status_code,
+                404,
+            )
+        self.client.headers["X-API-Key"] = "other-team-reviewer-key-12345678901234567890"
+        review = self.client.post(
+            f"/api/audit/{audit_id}/review",
+            json={"final_decision": "APPROVED"},
+        )
+        self.assertEqual(review.status_code, 404)
+        self.assertEqual(
+            engine.get_audit_record(audit_id)["organization"],
+            "untrusted-client-organization",
+        )
+
+    def test_authentication_tenant_configuration_is_validated(self):
+        with patch.dict(os.environ, {
+            "CREDILENS_API_KEYS": (
+                '{"local-analyst-key-123456789012345678901234":'
+                '{"role":"analyst","subject":"local-analyst","tenant_id":" "}}'
+            ),
+        }):
+            response = self.client.get("/api/summary")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn('"tenant_id"', response.text)
 
     def test_invalid_assessments_and_missing_audits_use_http_errors(self):
         invalid_response = self.client.post("/api/risk/predict", json={

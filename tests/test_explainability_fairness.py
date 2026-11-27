@@ -1,11 +1,16 @@
 import unittest
 from unittest.mock import patch
 
+import pandas as pd
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.crediens_ai.explainability import explain
 from src.crediens_ai.explainability.explain import ExplanationEngine
 from src.crediens_ai.fairness.metrics import FairnessEvaluator
+from src.crediens_ai.models.trainer import WeightedLateFusionModel
 
 
 class ExplainabilityAndFairnessTests(unittest.TestCase):
@@ -45,6 +50,56 @@ class ExplainabilityAndFairnessTests(unittest.TestCase):
         self.assertAlmostEqual(
             result["baseline_value"] + sum(result["feature_contributions"].values()),
             model.predict_proba([X[0]])[0, 1],
+        )
+
+    def test_pipeline_explanations_map_preprocessed_features_to_original_inputs(self):
+        X = pd.DataFrame({
+            "amount": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            "category": ["a", "b", "a", "b", "c", "c", "a", "b"],
+        })
+        y = [0, 0, 0, 1, 1, 1, 0, 1]
+        preprocessor = ColumnTransformer([
+            ("num", StandardScaler(), ["amount"]),
+            ("cat", OneHotEncoder(handle_unknown="ignore"), ["category"]),
+        ])
+        pipeline = Pipeline([
+            ("preprocessor", preprocessor),
+            ("classifier", RandomForestClassifier(n_estimators=20, random_state=42)),
+        ]).fit(X, y)
+
+        result = ExplanationEngine(pipeline).shap_local(
+            X.iloc[[2]],
+            ["amount", "category"],
+        )
+
+        self.assertTrue(result["attribution_available"], result["notes"])
+        self.assertEqual(set(result["feature_contributions"]), {"amount", "category"})
+        self.assertEqual(result["feature_values"]["category"], "a")
+        self.assertAlmostEqual(
+            result["baseline_value"] + sum(result["feature_contributions"].values()),
+            pipeline.predict_proba(X.iloc[[2]])[0, 1],
+        )
+
+        global_result = ExplanationEngine(pipeline).shap_global(X)
+        self.assertTrue(global_result["attribution_available"], global_result["notes"])
+        self.assertEqual(set(global_result["feature_importance"]), {"amount", "category"})
+
+    def test_weighted_fusion_explanation_matches_combined_model_probability(self):
+        X = pd.DataFrame({"signal": [0, 1, 2, 3, 4, 5]})
+        y = [0, 0, 0, 1, 1, 1]
+        first = RandomForestClassifier(n_estimators=10, random_state=1).fit(X, y)
+        second = RandomForestClassifier(n_estimators=10, random_state=2).fit(X, y)
+        model = WeightedLateFusionModel(
+            {"first": first, "second": second},
+            {"first": 0.25, "second": 0.75},
+        )
+
+        result = ExplanationEngine(model).shap_local(X.iloc[[2]], ["signal"])
+
+        self.assertTrue(result["attribution_available"], result["notes"])
+        self.assertAlmostEqual(
+            result["baseline_value"] + sum(result["feature_contributions"].values()),
+            model.predict_proba(X.iloc[[2]])[0, 1],
         )
 
     def test_missing_shap_reports_limitation_without_proxy_attributions(self):
@@ -100,6 +155,34 @@ class ExplainabilityAndFairnessTests(unittest.TestCase):
         self.assertIn("predict_proba", unsupported_model["notes"])
         self.assertIn("finite numeric", nonfinite_rows["notes"])
         self.assertIn("two-dimensional", ragged_rows["notes"])
+
+    def test_lime_explains_mixed_type_pipeline_and_reports_exact_probability(self):
+        X = pd.DataFrame({
+            "amount": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            "category": ["a", "b", "a", "b", "c", "c", "a", "b"],
+        })
+        y = [0, 0, 0, 1, 1, 1, 0, 1]
+        pipeline = Pipeline([
+            ("preprocessor", ColumnTransformer([
+                ("num", StandardScaler(), ["amount"]),
+                ("cat", OneHotEncoder(handle_unknown="ignore"), ["category"]),
+            ])),
+            ("classifier", RandomForestClassifier(n_estimators=20, random_state=42)),
+        ]).fit(X, y)
+        explanation_rows = pd.concat([X.iloc[[2]], X.drop(index=2)], ignore_index=True)
+        labels = [y[2], *[label for index, label in enumerate(y) if index != 2]]
+
+        result = ExplanationEngine(pipeline).lime_local(explanation_rows, labels)
+
+        self.assertTrue(result["attribution_available"], result["notes"])
+        self.assertEqual(result["method"], "lime")
+        self.assertEqual(set(result["feature_contributions"]), {"amount", "category"})
+        self.assertEqual(result["feature_values"]["category"], "a")
+        self.assertAlmostEqual(
+            result["output_value"],
+            pipeline.predict_proba(explanation_rows.iloc[[0]])[0, 1],
+        )
+        self.assertIn("not causal", result["notes"])
 
     def test_unavailable_explanations_do_not_create_proxy_attributions(self):
         explanation = ExplanationEngine(None)
