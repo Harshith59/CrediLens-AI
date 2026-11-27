@@ -35,7 +35,7 @@ class UploadPolicy:
 _POLICIES: dict[tuple[str, str], UploadPolicy] = {
     ("BANKING", "CREDIT"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS),
-        "Upload statements, credit documents, spreadsheets, or clear page images.",
+        "Upload statements, credit documents, spreadsheets, or clear page images. Supported images and scanned PDFs are read with local Tesseract OCR when available.",
     ),
     ("BANKING", "FRAUD"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | {".zip"}),
@@ -43,15 +43,15 @@ _POLICIES: dict[tuple[str, str], UploadPolicy] = {
     ),
     ("IT", "PROJECT"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | {".md", ".markdown", ".zip"}),
-        "Upload project documents, spreadsheets, screenshots, Markdown, or a ZIP of project files.",
+        "Upload project documents, spreadsheets, screenshots, Markdown, or a ZIP of project files. Supported images and scanned PDFs are read with local Tesseract OCR when available.",
     ),
     ("IT", "CYBER"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | {".zip"} | _CYBER_LOG_EXTENSIONS),
-        "Upload security reports, CSV/Excel vulnerability tables, TXT/LOG events, or a ZIP of relevant logs. Images are validated but not scanned (OCR is unavailable).",
+        "Upload security reports, CSV/Excel vulnerability tables, TXT/LOG events, or a ZIP of relevant logs. Supported images and scanned PDFs are read with local Tesseract OCR when available.",
     ),
     ("MANUFACTURING", "EQUIPMENT"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | _EQUIPMENT_LOG_EXTENSIONS),
-        "Upload maintenance records, inspection reports, equipment history, CSV/Excel records, machine logs, or inspection images. Images are validated but not read (image text extraction is unavailable).",
+        "Upload maintenance records, inspection reports, equipment history, CSV/Excel records, machine logs, or inspection images. Supported images and scanned PDFs are read with local Tesseract OCR when available.",
     ),
     ("MANUFACTURING", "SUPPLY_CHAIN"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS),

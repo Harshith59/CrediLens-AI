@@ -288,6 +288,8 @@
     let manufacturingGuideService = "";
     let manufacturingGuideStep = 0;
     let manufacturingAnswers = {};
+    let documentExtractionReport = null;
+    let documentExtractionConfirmed = false;
     let currentAssessment = null;
     let workspaceApiKey = "";
     let projectScanReport = null;
@@ -497,6 +499,26 @@
       return modules[industrySelect.value]?.[riskSelect.value] || null;
     }
 
+    function clearDocumentExtractionReview() {
+      if (!documentExtractionReport) return;
+      documentExtractionReport = null;
+      documentExtractionConfirmed = false;
+      document.getElementById("service-upload-result").replaceChildren();
+      document.getElementById("service-upload-file-list").querySelectorAll("li").forEach((row) => {
+        row.textContent = row.textContent.replace("extraction complete · review required", "validated · not extracted");
+      });
+      const status = document.getElementById("service-upload-status");
+      status.className = "notice";
+      setText(status, "The previous extraction preview was cleared because the current inputs changed. Extract the files again to restore their source references.");
+    }
+
+    function requireExtractionReviewAgain() {
+      if (!documentExtractionReport) return;
+      documentExtractionConfirmed = false;
+      const confirmation = document.getElementById("document-extraction-confirmation");
+      if (confirmation) confirmation.checked = false;
+    }
+
     function selectModule(industry, riskType) {
       industrySelect.value = industry;
       renderRiskTypes();
@@ -532,6 +554,8 @@
         document.getElementById("service-upload-files").value = "";
         document.getElementById("service-upload-file-list").replaceChildren();
         document.getElementById("service-upload-result").replaceChildren();
+        documentExtractionReport = null;
+        documentExtractionConfirmed = false;
         setText(document.getElementById("service-upload-status"), "");
         document.getElementById("service-upload-status").className = "notice";
         document.getElementById("service-upload-submit").disabled = true;
@@ -544,26 +568,16 @@
         `Allowed: ${extensions.join(", ")} · Up to ${policy.max_files} files · ${Math.floor(policy.max_file_bytes / 1048576)} MiB each · ${Math.floor(policy.max_total_bytes / 1048576)} MiB combined`
       );
       setText(document.getElementById("service-upload-guidance"), policy.guidance);
-      const cyberAnalysisEnabled = key === "IT/CYBER";
       const manufacturingAnalysis = key.startsWith("MANUFACTURING/");
       setText(
         document.getElementById("service-upload-processing-note"),
-        cyberAnalysisEnabled
-          ? "Cyber uploads are read for bounded evidence extraction only. Review extracted values and correct the guided questions before running the existing Cyber Risk assessment. Files and extracted contents are not saved."
-          : manufacturingAnalysis
-            ? key === "MANUFACTURING/EQUIPMENT"
-              ? "Only explicitly labelled values supported by the existing model are extracted. Review and correct each value. Unknown values stay blank; inspection images are validated but not read. Files and extracted contents are not saved."
-              : "Only explicitly labelled values supported by the existing model are extracted. Review and correct each value. Unknown values stay blank; images and ZIP archives are not accepted. Files and extracted contents are not saved."
-            : "Files are validated for this service only. They are not extracted or used to fill assessment inputs, and are not saved after validation."
+        manufacturingAnalysis
+          ? key === "MANUFACTURING/EQUIPMENT"
+            ? "Local document extraction reads labelled values for the existing Equipment inputs. Images use local OCR when Tesseract is available. Review every value; uploads are not saved."
+            : "Local document extraction reads labelled values for the existing Supply Chain inputs. Unknown values stay blank. Images and ZIP archives are not accepted; uploads are not saved."
+          : "Local document extraction reads only labelled fields supported by this service. Review and confirm or correct extracted values before assessment. OCR runs locally; uploads are not saved."
       );
-      setText(
-        document.getElementById("service-upload-submit"),
-        cyberAnalysisEnabled
-          ? "Analyze security evidence"
-          : manufacturingAnalysis
-            ? "Extract labelled values for review"
-            : "Validate files"
-      );
+      setText(document.getElementById("service-upload-submit"), "Extract and preview fields");
       if (manufacturingGuideService !== key) {
         manufacturingGuideService = key.startsWith("MANUFACTURING/") ? key : "";
         manufacturingGuideStep = 0;
@@ -595,6 +609,9 @@
       const button = document.getElementById("service-upload-submit");
       const policy = uploadPolicies[activeUploadService];
       const error = policy ? validateServiceUploadSelection(files, policy) : "Select a supported risk service first.";
+      documentExtractionReport = null;
+      documentExtractionConfirmed = false;
+      document.getElementById("service-upload-result").replaceChildren();
       list.replaceChildren();
       files.forEach((file) => {
         const item = document.createElement("li");
@@ -619,59 +636,23 @@
       }
       const body = new FormData();
       files.forEach((file) => body.append("files", file, file.name));
-      const cyberAnalysisEnabled = activeUploadService === "IT/CYBER";
-      const manufacturingAnalysis = activeUploadService.startsWith("MANUFACTURING/");
       button.disabled = true;
       status.className = "notice";
       document.getElementById("service-upload-result").replaceChildren();
-      setText(
-        status,
-        cyberAnalysisEnabled
-          ? "Validating security uploads and extracting supported evidence…"
-          : manufacturingAnalysis
-            ? "Validating records and looking only for labelled values supported by the existing model…"
-            : "Validating file names, content signatures, sizes, and any archive metadata…"
-      );
+      documentExtractionReport = null;
+      documentExtractionConfirmed = false;
+      setText(status, "Validating files and extracting supported model fields locally…");
       try {
-        if (manufacturingAnalysis) {
-          const riskType = activeUploadService.split("/")[1];
-          const result = await api(
-            `/api/demo/manufacturing-evidence/${encodeURIComponent(riskType)}`,
-            {
-              method: "POST",
-              body,
-              signal: AbortSignal.timeout(90000)
-            }
-          );
-          renderManufacturingEvidence(result);
-          status.className = "success";
-          setText(status, "Evidence preview ready. Confirm or correct extracted values; no normal condition or risk result was inferred.");
-          return;
-        }
         const result = await api(
-          cyberAnalysisEnabled
-            ? "/api/demo/cyber-analysis"
-            : `/api/demo/uploads/${encodeURIComponent(policy.industry)}/${encodeURIComponent(policy.risk_type)}`,
+          `/api/demo/document-extraction/${encodeURIComponent(policy.industry)}/${encodeURIComponent(policy.risk_type)}`,
           {
           method: "POST",
           body,
           signal: AbortSignal.timeout(90000)
         });
-        if (cyberAnalysisEnabled) {
-          renderCyberEvidence(result.report);
-          status.className = "success";
-          setText(status, "Evidence extraction complete. Verify the preview and guided answers; no security verdict was produced.");
-          return;
-        }
-        const list = document.getElementById("service-upload-file-list");
-        list.replaceChildren();
-        result.files.forEach((file) => {
-          const item = document.createElement("li");
-          setText(item, `${file.filename} · ${(file.size_bytes / 1024).toFixed(1)} KiB · ${file.status.replaceAll("_", " ")} · ${file.detected_type}`);
-          list.appendChild(item);
-        });
+        renderUniversalDocumentEvidence(result);
         status.className = "success";
-        setText(status, result.message);
+        setText(status, "Extraction complete. Review sources and values, correct where needed, then confirm before running an assessment.");
       } catch (uploadError) {
         status.className = "error";
         setText(status, uploadError.message || String(uploadError));
@@ -838,27 +819,32 @@
       target.appendChild(actions);
     }
 
-    function renderManufacturingEvidence(report) {
+    function renderUniversalDocumentEvidence(report) {
       const target = document.getElementById("service-upload-result");
       target.replaceChildren();
       const heading = document.createElement("h4");
-      setText(heading, "Extracted values · confirm before assessment");
+      setText(heading, `${report.industry.replaceAll("_", " ")} / ${report.risk_type.replaceAll("_", " ")} · extracted fields`);
       const note = document.createElement("p");
       note.className = "notice";
-      const found = report.files_analyzed.length;
-      setText(note, `${found} file(s) contained recognized, labelled model values. These are unverified source evidence—not a machine or supplier status. Unknown or conflicting values remain blank; a blank does not mean normal.`);
+      const sourceFiles = new Set();
+      Object.values(report.metrics).forEach((metric) => {
+        metric.evidence.forEach((item) => sourceFiles.add(item.source_document || item.source_file));
+      });
+      setText(note, `${sourceFiles.size} file(s) contained recognized fields. Extraction is separate from inference: no score was produced. Every value is unverified and requires your review. Unknown or conflicting is not the same as zero or normal.`);
       const table = document.createElement("table");
       table.className = "scan-metric-table";
       const header = document.createElement("thead");
       const headerRow = document.createElement("tr");
-      ["Model input", "Extracted value", "Source / review status"].forEach((value) => {
+      ["Model input", "Extracted value", "Source, confidence and status"].forEach((value) => {
         const cell = document.createElement("th");
         setText(cell, value);
         headerRow.appendChild(cell);
       });
       header.appendChild(headerRow);
       const body = document.createElement("tbody");
-      Object.entries(report.metrics).forEach(([name, metric]) => {
+      const features = currentModule()?.features || Object.keys(report.metrics);
+      features.forEach((name) => {
+        const metric = report.metrics[name] || { value: null, status: "unknown", evidence: [] };
         const row = document.createElement("tr");
         const label = document.createElement("th");
         setText(label, name.replaceAll("_", " "));
@@ -866,13 +852,16 @@
         const input = document.getElementById(`feature-${name}`);
         if (input) input.value = metric.value === null ? "" : String(metric.value);
         setText(value, metric.value === null
-          ? (metric.status === "conflicting_evidence" ? "Conflicting — unknown" : "Unknown — no value found")
+          ? (metric.status === "conflicting_evidence" ? "Conflicting — unknown" : "Unknown — not found")
           : String(metric.value));
         const source = document.createElement("td");
-        const references = metric.evidence.map((item) =>
-          `${item.source_file} (${item.source_location}; ${item.extraction_method})`
-        );
-        setText(source, `${metric.status}${references.length ? ` · ${references.join("; ")}` : " · no source value"}`);
+        const references = metric.evidence.map((item) => {
+          const confidence = item.confidence?.level
+            ? `${item.confidence.level} confidence`
+            : item.validation_status || "review required";
+          return `${item.source_document || item.source_file} (${item.source_location}; ${item.extraction_method}; ${confidence}; ${item.validation_status || "review_required"})`;
+        });
+        setText(source, `${metric.status}${references.length ? ` · ${references.join("; ")}` : " · no source evidence"}`);
         row.append(label, value, source);
         body.appendChild(row);
       });
@@ -888,89 +877,51 @@
         target.appendChild(skipped);
       }
       const missing = document.createElement("p");
-      missing.className = "result-caveat";
+      missing.className = "notice";
       setText(missing, report.missing_information.length
-        ? `The current ${report.risk_type === "EQUIPMENT" ? "Equipment" : "Supply Chain"} model still needs confirmed values for: ${report.missing_information.join(", ")}. These are unknown, not zero. Do not guess; the existing score cannot run until required inputs are available.`
-        : "A value was found for each current model input. Review each value and source, then correct any errors in the fields above.");
+        ? `Still missing or uncertain: ${report.missing_information.join(", ")}. These values remain blank. Enter them only when you can verify them.`
+        : "A value was extracted for every model input, but all still require confirmation before assessment.");
       target.appendChild(missing);
-      target.appendChild(document.createElement("p"));
-      target.lastChild.className = "result-detail";
-      setText(target.lastChild, report.analysis_limitations.join(" "));
-    }
-
-    function renderCyberEvidence(report) {
-      const target = document.getElementById("service-upload-result");
-      target.replaceChildren();
-      const heading = document.createElement("h4");
-      setText(heading, "Cyber evidence preview · review before assessment");
-      const explanation = document.createElement("p");
-      explanation.className = "notice";
-      setText(
-        explanation,
-        `${report.files_analyzed.length} file(s) contained recognized evidence. ` +
-        "Values have not been independently verified. Correct them in the guided questions above; unknown or conflicting values remain blank."
-      );
-      const table = document.createElement("table");
-      table.className = "scan-metric-table";
-      const header = document.createElement("thead");
-      const headerRow = document.createElement("tr");
-      ["Security question", "Extracted value", "Source and status"].forEach((label) => {
-        const cell = document.createElement("th");
-        setText(cell, label);
-        headerRow.appendChild(cell);
-      });
-      header.appendChild(headerRow);
-      const body = document.createElement("tbody");
-      const fields = {
-        failed_logins: "Failed login attempts",
-        vulnerabilities: "Reported vulnerabilities",
-        critical_vulnerabilities: "Vulnerabilities explicitly marked Critical",
-        patch_age: "Days since patch",
-        mfa_coverage: "MFA coverage (%)"
-      };
-      Object.entries(fields).forEach(([name, label]) => {
-        const metric = report.metrics[name];
-        const row = document.createElement("tr");
-        const nameCell = document.createElement("th");
-        setText(nameCell, label);
-        const valueCell = document.createElement("td");
-        setText(valueCell, metric.value === null ? "Unknown — answer the guided question" : metric.value);
-        const sourceCell = document.createElement("td");
-        const sources = metric.evidence.map((item) =>
-          `${item.source_file} (${item.source_location}; ${item.extraction_method})`
-        );
-        setText(sourceCell, `${metric.status}${sources.length ? ` · ${sources.join("; ")}` : " · no reliable evidence found"}`);
-        row.append(nameCell, valueCell, sourceCell);
-        body.appendChild(row);
-        const input = document.getElementById(`feature-${name}`);
-        if (input) input.value = metric.value === null ? "" : String(metric.value);
-      });
-      table.append(header, body);
-      target.append(heading, explanation, table);
-      if (report.files_skipped.length) {
-        const skipped = document.createElement("p");
-        skipped.className = "result-detail";
-        setText(skipped, report.files_skipped.map((item) => `${item.file}: ${item.reason}`).join(" · "));
-        target.appendChild(skipped);
+      if (report.ocr) {
+        const ocrStatus = document.createElement("p");
+        ocrStatus.className = report.ocr.status === "UNAVAILABLE" ? "result-caveat" : "result-detail";
+        setText(ocrStatus, `Local OCR: ${report.ocr.status}. OCR text confidence is not a measure of source accuracy.`);
+        target.appendChild(ocrStatus);
       }
-      const limitation = document.createElement("p");
-      limitation.className = "result-caveat";
-      setText(limitation, report.disclaimer);
-      const assessButton = document.createElement("button");
-      assessButton.className = "primary";
-      assessButton.type = "button";
-      setText(assessButton, "Run Cyber Risk assessment with reviewed answers");
-      assessButton.addEventListener("click", async () => {
-        const assessmentForm = document.getElementById("assessment-form");
-        if (!assessmentForm.reportValidity()) return;
-        await runAssessment(false);
-        document.getElementById("assessment-result").scrollIntoView({ behavior: "smooth", block: "start" });
+      const confirmationLabel = document.createElement("label");
+      confirmationLabel.className = "notice";
+      const confirmation = document.createElement("input");
+      confirmation.type = "checkbox";
+      confirmation.id = "document-extraction-confirmation";
+      confirmation.checked = false;
+      confirmation.addEventListener("change", () => {
+        documentExtractionConfirmed = confirmation.checked;
       });
-      const actions = document.createElement("div");
-      actions.className = "actions";
-      actions.appendChild(assessButton);
-      target.append(limitation, actions);
-      document.getElementById("feature-fields").scrollIntoView({ behavior: "smooth", block: "start" });
+      confirmationLabel.append(
+        confirmation,
+        document.createTextNode(" I reviewed the source references and confirmed or corrected the extracted values above.")
+      );
+      target.appendChild(confirmationLabel);
+      const limitations = document.createElement("p");
+      limitations.className = "result-detail";
+      setText(limitations, (report.limitations || report.analysis_limitations || []).join(" "));
+      target.appendChild(limitations);
+      const fileList = document.getElementById("service-upload-file-list");
+      fileList.replaceChildren();
+      report.uploaded_filenames.forEach((filename) => {
+        const row = document.createElement("li");
+        setText(row, `${filename} · validated · extraction complete · review required`);
+        fileList.appendChild(row);
+      });
+      documentExtractionReport = report;
+      documentExtractionConfirmed = false;
+      features.forEach((name) => {
+        const input = document.getElementById(`feature-${name}`);
+        if (input) {
+          input.addEventListener("input", requireExtractionReviewAgain);
+          input.addEventListener("change", requireExtractionReviewAgain);
+        }
+      });
     }
 
     function renderFeatureFields() {
@@ -1033,6 +984,10 @@
         let input;
         if (categorical[feature]) {
           input = document.createElement("select");
+          const empty = document.createElement("option");
+          empty.value = "";
+          setText(empty, "Select / unknown");
+          input.appendChild(empty);
           categorical[feature].forEach((value) => {
             const option = document.createElement("option");
             option.value = value;
@@ -1049,13 +1004,7 @@
         }
         input.id = id;
         input.required = !manufacturing;
-        if (manufacturing && input.tagName === "SELECT") {
-          const unknown = document.createElement("option");
-          unknown.value = "";
-          setText(unknown, "Unknown / leave blank");
-          input.insertBefore(unknown, input.firstChild);
-          input.value = "";
-        }
+        if (manufacturing && input.tagName === "SELECT") input.value = "";
         wrapper.append(label, input);
         if (manufacturing) {
           const help = document.createElement("p");
@@ -1079,6 +1028,7 @@
     function fillSampleCase() {
       const module = currentModule();
       if (!module) return;
+      if (documentExtractionReport) clearDocumentExtractionReview();
       module.features.forEach((feature) => {
         const input = document.getElementById(`feature-${feature}`);
         if (input && module.sample[feature] !== undefined) input.value = module.sample[feature];
@@ -1869,6 +1819,14 @@
     function assessmentPayload() {
       const module = currentModule();
       if (!module) throw new Error("Select an available industry and risk type first.");
+      if (
+        documentExtractionReport
+        && documentExtractionReport.industry === industrySelect.value
+        && documentExtractionReport.risk_type === riskSelect.value
+        && !documentExtractionConfirmed
+      ) {
+        throw new Error("Review the extracted values and source references, then confirm or correct them before assessment.");
+      }
       const manufacturing = industrySelect.value === "MANUFACTURING";
       const data = {};
       const missing = [];
@@ -2046,12 +2004,15 @@
     document.getElementById("run-protected").addEventListener("click", () => runAssessment(true));
     document.getElementById("load-sample").addEventListener("click", fillSampleCase);
     document.getElementById("reset-form").addEventListener("click", () => {
+      clearDocumentExtractionReview();
       currentAssessment = null;
       document.getElementById("assessment-result").replaceChildren();
       errorBox.textContent = "";
       if (industrySelect.value === "MANUFACTURING") {
         manufacturingGuideStep = 0;
         manufacturingAnswers = {};
+        documentExtractionReport = null;
+        documentExtractionConfirmed = false;
         document.getElementById("service-upload-files").value = "";
         document.getElementById("service-upload-file-list").replaceChildren();
         document.getElementById("service-upload-result").replaceChildren();

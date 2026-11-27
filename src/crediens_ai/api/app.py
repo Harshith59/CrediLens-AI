@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.crediens_ai.audit.store import AuditStore
 from src.crediens_ai.dashboard.app import DashboardApp
+from src.crediens_ai.document_extraction import extract_service_documents
 from src.crediens_ai.file_uploads import (
     get_upload_policy,
     list_upload_policies,
@@ -391,12 +392,14 @@ async def limit_demo_request_size(
         request.url.path in {"/api/v1/project-scan", "/api/demo/file-analysis"}
         or request.url.path.startswith("/api/demo/uploads/")
         or request.url.path.startswith("/api/demo/manufacturing-evidence/")
+        or request.url.path.startswith("/api/demo/document-extraction/")
     ):
         is_public_demo = request.url.path == "/api/demo/file-analysis"
         is_service_upload = request.url.path.startswith("/api/demo/uploads/")
         is_manufacturing_upload = request.url.path.startswith("/api/demo/manufacturing-evidence/")
+        is_document_extraction = request.url.path.startswith("/api/demo/document-extraction/")
         try:
-            if not is_public_demo and not is_service_upload and not is_manufacturing_upload:
+            if not is_public_demo and not is_service_upload and not is_manufacturing_upload and not is_document_extraction:
                 require_role("analyst")(request.headers.get("X-API-Key"))
         except HTTPException as error:
             return JSONResponse(
@@ -413,7 +416,7 @@ async def limit_demo_request_size(
                 return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
             if is_public_demo:
                 max_upload_size = 2 * 1024 * 1024
-            elif is_service_upload or is_manufacturing_upload:
+            elif is_service_upload or is_manufacturing_upload or is_document_extraction:
                 max_upload_size = 8 * 1024 * 1024
             else:
                 max_upload_size = ScanLimits.from_environment().max_upload_bytes
@@ -527,6 +530,28 @@ async def manufacturing_evidence(
             policy["max_total_bytes"],
         )
         return analyze_manufacturing_uploads(risk_type, uploads)
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
+
+
+@app.post("/api/demo/document-extraction/{industry}/{risk_type}")
+async def document_extraction(
+    industry: str,
+    risk_type: str,
+    files: list[UploadFile] = File(...),
+) -> Dict[str, Any]:
+    try:
+        policy = get_upload_policy(industry, risk_type)
+        uploads = await _read_service_uploads(
+            files,
+            policy["max_files"],
+            policy["max_file_bytes"],
+            policy["max_total_bytes"],
+        )
+        return extract_service_documents(industry, risk_type, uploads)
     except ScanError as error:
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     finally:
