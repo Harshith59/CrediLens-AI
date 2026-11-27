@@ -76,6 +76,7 @@ _FIXTURES = {
         ("word/document.xml", b"<document/>"),
     ]),
     ".txt": b"maintenance notes\n",
+    ".log": b"2025-01-01 failed login\n",
     ".md": b"# Project notes\n",
     ".markdown": b"# Project notes\n",
     ".jpg": b"\xff\xd8\xff\xda\x00\x02\x00\x00\xff\xd9",
@@ -117,6 +118,8 @@ class ServiceUploadValidationTests(unittest.TestCase):
             with self.subTest(service=service):
                 with self.assertRaises(ScanError):
                     get_upload_policy(*service)
+        self.assertIn(".log", get_upload_policy("IT", "CYBER")["allowed_extensions"])
+        self.assertNotIn(".log", get_upload_policy("IT", "PROJECT")["allowed_extensions"])
 
     def test_rejects_mismatched_content_empty_files_and_size_limits(self):
         for filename, content in (
@@ -224,4 +227,8 @@ class ServiceUploadApiTests(unittest.TestCase):
         self.assertIn("service-upload-dropzone", response.text)
         self.assertIn("service-upload-files", response.text)
         self.assertIn("service-upload-submit", response.text)
-        self.assertIn("not extracted, analyzed, or used to fill assessment inputs", response.text)
+        self.assertIn("service-upload-processing-note", response.text)
+        self.assertIn("read for bounded evidence extraction only", response.text)
+        self.assertIn("Correct them in the guided questions", response.text)
+        self.assertIn("Vulnerabilities explicitly marked Critical", response.text)
+        self.assertIn("/api/demo/cyber-analysis", response.text)

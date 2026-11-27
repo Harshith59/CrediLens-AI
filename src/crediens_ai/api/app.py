@@ -1,11 +1,13 @@
 import atexit
 import json
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Literal
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -22,6 +24,7 @@ from src.crediens_ai.file_uploads import (
 from src.crediens_ai.industry.registry import IndustryRegistry
 from src.crediens_ai.models.artifacts import load_model_artifact
 from src.crediens_ai.project_scanner import ScanError, scan_uploads
+from src.crediens_ai.project_scanner.cyber import scan_cyber_uploads
 from src.crediens_ai.project_scanner.detection import category_options, detect_analysis_category
 from src.crediens_ai.project_scanner.scanner import ScanLimits
 from src.crediens_ai.reporting.reports import ReportBuilder
@@ -337,6 +340,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "training_metrics": artifact["metrics"],
             "model_metrics": artifact.get("model_metrics", {}),
             "fusion_weights": artifact.get("fusion_weights", {}),
+            "training_metadata": artifact.get("training_metadata", {}),
         }
     yield
 
@@ -589,7 +593,10 @@ async def project_scan(files: list[UploadFile] = File(...)) -> Dict[str, Any]:
 
 
 @app.post("/api/demo/file-analysis")
-async def public_file_analysis(files: list[UploadFile] = File(...)) -> Dict[str, Any]:
+async def public_file_analysis(
+    files: list[UploadFile] = File(...),
+    repository_url: str | None = Form(default=None, max_length=500),
+) -> Dict[str, Any]:
     limits = ScanLimits(
         max_upload_bytes=2 * 1024 * 1024,
         max_file_bytes=1024 * 1024,
@@ -602,8 +609,10 @@ async def public_file_analysis(files: list[UploadFile] = File(...)) -> Dict[str,
         max_analysis_seconds=5,
     )
     try:
+        repository_reference = _safe_repository_reference(repository_url)
         uploads = await _read_project_uploads(files, limits)
         report = scan_uploads(uploads, limits)
+        report["repository_reference"] = repository_reference
     except ScanError as error:
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     finally:
@@ -613,6 +622,73 @@ async def public_file_analysis(files: list[UploadFile] = File(...)) -> Dict[str,
     report["data_source"] = "User-uploaded files; contents are not necessarily synthetic."
     report["analysis_category"] = detect_analysis_category(report)
     report["available_categories"] = category_options()
+    return {"status": "SUCCESS", "report": report}
+
+
+def _safe_repository_reference(repository_url: str | None) -> Dict[str, str] | None:
+    if repository_url is None or not repository_url.strip():
+        return None
+    try:
+        parsed = urlsplit(repository_url.strip())
+        host = parsed.hostname
+        if (
+            parsed.scheme != "https"
+            or host not in {"github.com", "gitlab.com"}
+            or parsed.netloc.casefold() != host
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError
+        parts = [part for part in parsed.path.strip("/").split("/") if part]
+        if len(parts) != 2:
+            raise ValueError
+        owner, repository = parts
+        if repository.endswith(".git"):
+            repository = repository[:-4]
+        if (
+            not owner
+            or not repository
+            or owner in {".", ".."}
+            or repository in {".", ".."}
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", owner)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", repository)
+        ):
+            raise ValueError
+    except ValueError as error:
+        raise ScanError(
+            "Repository reference must be a public HTTPS GitHub or GitLab repository URL without credentials, query, or fragment."
+        ) from error
+    safe_url = f"https://{host}/{owner}/{repository}"
+    return {
+        "url": safe_url,
+        "access_status": "NOT_FETCHED",
+        "note": "Recorded as a user-provided reference only; the server did not clone or fetch the repository.",
+    }
+
+
+@app.post("/api/demo/cyber-analysis")
+async def public_cyber_analysis(files: list[UploadFile] = File(...)) -> Dict[str, Any]:
+    try:
+        policy = get_upload_policy("IT", "CYBER")
+        uploads = await _read_service_uploads(
+            files,
+            policy["max_files"],
+            policy["max_file_bytes"],
+            policy["max_total_bytes"],
+        )
+        validate_service_uploads("IT", "CYBER", uploads)
+        report = scan_cyber_uploads(
+            uploads,
+            ScanLimits(
+                max_upload_bytes=policy["max_total_bytes"],
+                max_file_bytes=policy["max_file_bytes"],
+            ),
+        )
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
     return {"status": "SUCCESS", "report": report}
 
 

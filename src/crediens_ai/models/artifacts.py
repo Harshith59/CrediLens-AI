@@ -21,6 +21,7 @@ def save_model_artifact(
     feature_columns: List[str],
     metrics: Dict[str, Any],
     model_metrics: Dict[str, Dict[str, Any]] | None = None,
+    training_metadata: Dict[str, Any] | None = None,
 ) -> Path:
     destination = Path(path)
     if not industry or not risk_type or not model_version:
@@ -49,6 +50,7 @@ def save_model_artifact(
             "metrics": dict(metrics),
             "model_metrics": dict(model_metrics or {}),
             "fusion_weights": dict(getattr(model, "weights", {})),
+            "training_metadata": dict(training_metadata or {}),
         }, temporary_path)
         os.replace(temporary_path, destination)
         temporary_path = None
@@ -78,4 +80,6 @@ def load_model_artifact(path: str | Path) -> Dict[str, Any]:
         raise ValueError("Model artifact contains invalid per-model metrics")
     if not isinstance(artifact.get("fusion_weights", {}), dict):
         raise ValueError("Model artifact contains invalid fusion weights")
+    if not isinstance(artifact.get("training_metadata", {}), dict):
+        raise ValueError("Model artifact contains invalid training metadata")
     return artifact

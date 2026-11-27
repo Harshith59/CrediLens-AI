@@ -1,6 +1,7 @@
 import unittest
 
 from src.crediens_ai.config.platform import get_module_config
+from src.crediens_ai.config import DEFAULT_MODEL_METADATA
 from src.crediens_ai.risk.engine import RiskAssessmentEngine
 
 
@@ -10,6 +11,10 @@ class ConfigHooksTests(unittest.TestCase):
         self.assertIsNotNone(config)
         self.assertEqual(config.model_version, "project-risk-v1")
         self.assertIn("bug_count", config.features)
+        self.assertEqual(
+            DEFAULT_MODEL_METADATA["project-risk-v1"]["model_family"],
+            "Cross-validated selected classifier",
+        )
 
     def test_unknown_module_is_none(self):
         self.assertIsNone(get_module_config("HEALTHCARE", "RISK"))

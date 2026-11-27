@@ -9,6 +9,7 @@ import zipfile
 from unittest.mock import patch
 
 from docx import Document
+from openpyxl import Workbook
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject
 
@@ -57,6 +58,17 @@ def make_docx(text: str) -> bytes:
     return output.getvalue()
 
 
+def make_xlsx(rows: list[list[object]]) -> bytes:
+    workbook = Workbook()
+    worksheet = workbook.active
+    for row in rows:
+        worksheet.append(row)
+    output = io.BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
 class ProjectScannerTests(unittest.TestCase):
     def test_extracts_supported_evidence_and_redacts_secret_values(self) -> None:
         project = make_zip([
@@ -80,6 +92,7 @@ class ProjectScannerTests(unittest.TestCase):
         self.assertTrue(report["project_structure"]["has_source_code"])
         self.assertTrue(report["project_structure"]["has_tests"])
         self.assertTrue(report["project_structure"]["has_dependency_manifest"])
+        self.assertEqual(report["project_structure"]["source_file_count"], 2)
         self.assertEqual(report["metrics"]["team_size"]["value"], 5)
         self.assertEqual(report["metrics"]["bug_count"]["value"], 2)
         self.assertEqual(report["metrics"]["critical_bugs"]["value"], 1)
@@ -157,6 +170,22 @@ class ProjectScannerTests(unittest.TestCase):
         evidence = report["metrics"]["team_size"]["evidence"][0]
         self.assertEqual(evidence["value"], 3)
         self.assertTrue(evidence["source_location"].startswith("paragraph:1:"))
+
+    def test_extracts_labeled_project_metrics_from_excel_without_running_macros(self) -> None:
+        workbook = make_xlsx([
+            ["Metric", "Value"],
+            ["Team size", 6],
+            ["Test coverage", 88.5],
+        ])
+        report = scan_uploads([("project-metrics.xlsx", workbook)])
+        self.assertEqual(report["metrics"]["team_size"]["value"], 6)
+        self.assertEqual(report["metrics"]["test_coverage"]["value"], 88.5)
+        self.assertTrue(
+            report["metrics"]["team_size"]["evidence"][0]["source_location"].startswith(
+                "sheet:Sheet:row:2"
+            )
+        )
+        self.assertIn("project-metrics.xlsx", report["files_analyzed"])
 
     def test_missing_pdf_parser_is_reported_as_skipped(self) -> None:
         pdf = b"%PDF-1.4\nnot-analyzed"

@@ -29,6 +29,7 @@ class ModelArtifactTests(unittest.TestCase):
                 feature_columns=self.training_result["feature_columns"],
                 metrics=self.training_result["metrics"],
                 model_metrics=self.training_result["model_metrics"],
+                training_metadata={"dataset_source": "synthetic test fixture"},
             )
 
             artifact = load_model_artifact(path)
@@ -39,6 +40,10 @@ class ModelArtifactTests(unittest.TestCase):
         self.assertEqual(artifact["metrics"], self.training_result["metrics"])
         self.assertEqual(artifact["model_metrics"], self.training_result["model_metrics"])
         self.assertEqual(artifact["fusion_weights"], self.training_result["fusion_weights"])
+        self.assertEqual(
+            artifact["training_metadata"],
+            {"dataset_source": "synthetic test fixture"},
+        )
         self.assertEqual(
             artifact["model"].predict_proba(
                 self.dataset[self.training_result["feature_columns"]].iloc[:1]
@@ -58,6 +63,7 @@ class ModelArtifactTests(unittest.TestCase):
                 feature_columns=self.training_result["feature_columns"],
                 metrics=self.training_result["metrics"],
                 model_metrics=self.training_result["model_metrics"],
+                training_metadata={"dataset_source": "synthetic test fixture"},
             )
             original_models = engine._registered_models.copy()
             original_metadata = engine.model_metadata.copy()
@@ -97,6 +103,10 @@ class ModelArtifactTests(unittest.TestCase):
                 "feature_columns": self.training_result["feature_columns"],
             },
             model_info["registered_models"],
+        )
+        self.assertEqual(
+            model_info["model_versions"]["project-risk-v1"]["training_metadata"],
+            {"dataset_source": "synthetic test fixture"},
         )
         self.assertEqual(result["scoring_method"], "MODEL")
 

@@ -22,6 +22,7 @@ _MAX_ARCHIVE_TOTAL_BYTES = 32 * 1024 * 1024
 _MAX_COMPRESSION_RATIO = 100
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 _DOCUMENT_EXTENSIONS = {".pdf", ".csv", ".xlsx", ".xls", ".docx", ".txt"}
+_CYBER_LOG_EXTENSIONS = {".log"}
 
 
 @dataclass(frozen=True)
@@ -44,8 +45,8 @@ _POLICIES: dict[tuple[str, str], UploadPolicy] = {
         "Upload project documents, spreadsheets, screenshots, Markdown, or a ZIP of project files.",
     ),
     ("IT", "CYBER"): UploadPolicy(
-        frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | {".zip"}),
-        "Upload security reports, log tables, screenshots, or a ZIP of relevant logs.",
+        frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | {".zip"} | _CYBER_LOG_EXTENSIONS),
+        "Upload security reports, CSV/Excel vulnerability tables, TXT/LOG events, or a ZIP of relevant logs. Images are validated but not scanned (OCR is unavailable).",
     ),
     ("MANUFACTURING", "EQUIPMENT"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS),
@@ -238,7 +239,7 @@ def _valid_image(extension: str, data: bytes) -> bool:
 def _detected_type(extension: str, data: bytes) -> str:
     if extension == ".pdf" and data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]:
         return "application/pdf"
-    if extension in {".txt", ".md", ".markdown"} and _is_text_file(data):
+    if extension in {".txt", ".md", ".markdown", ".log"} and _is_text_file(data):
         return "text/plain"
     if extension == ".csv" and _is_text_file(data):
         return "text/csv"

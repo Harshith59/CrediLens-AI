@@ -13,6 +13,7 @@
   ],
   "project_structure": {
     "file_count": 4,
+    "source_file_count": 2,
     "has_source_code": true,
     "has_tests": true,
     "has_documentation": true,
@@ -40,6 +41,8 @@
   "supported_upload_types": [
     ".csv",
     ".docx",
+    ".xls",
+    ".xlsx",
     ".markdown",
     ".md",
     ".pdf",
@@ -70,7 +73,9 @@
     "built_in_scanner": "CrediLens Project Scanner 1.0",
     "document_parser_versions": {
       "pypdf": "example-version",
-      "python-docx": "example-version"
+      "python-docx": "example-version",
+      "openpyxl": "example-version",
+      "xlrd": "example-version"
     },
     "dependency_vulnerability_scanner": null,
     "static_analysis_tool": null

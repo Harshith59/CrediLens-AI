@@ -20,7 +20,9 @@ from uuid import uuid4
 from xml.etree import ElementTree
 
 
-SUPPORTED_UPLOADS = {".zip", ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv"}
+SUPPORTED_UPLOADS = {
+    ".zip", ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".xls",
+}
 TEXT_PROJECT_EXTENSIONS = {
     ".py": "Python",
     ".pyi": "Python",
@@ -68,6 +70,10 @@ _EXPLICIT_METRIC_PATTERNS = {
     "bug_count": re.compile(r"\b(?:bug|defect)\s+count\s*[:=]\s*(\d+)\b", re.IGNORECASE),
     "critical_bugs": re.compile(r"\bcritical\s+(?:bug|defect)s?\s*[:=]\s*(\d+)\b", re.IGNORECASE),
     "pending_tasks": re.compile(r"\bpending\s+tasks?\s*[:=]\s*(\d+)\b", re.IGNORECASE),
+    "test_coverage": re.compile(
+        r"\b(?:test\s+)?coverage(?:\s+percent(?:age)?)?\s*[:=]\s*(\d+(?:\.\d+)?)\s*%?\b",
+        re.IGNORECASE,
+    ),
     "technical_debt": re.compile(r"\btechnical\s+debt\s*[:=]\s*(Low|Medium|High|Critical)\b", re.IGNORECASE),
 }
 _DOCUMENT_FACT_PATTERN = re.compile(
@@ -227,7 +233,12 @@ def _extract_explicit_metrics(
                 raw = match.group(1)
                 if metric != "technical_debt" and len(raw) > 9:
                     continue
-                value: Any = raw.title() if metric == "technical_debt" else int(raw)
+                value: Any = (
+                    raw.title()
+                    if metric == "technical_debt"
+                    else float(raw) if metric == "test_coverage"
+                    else int(raw)
+                )
                 _add_metric_evidence(
                     candidates, metric, value, source_file, location,
                     "explicit labeled value in supplied document",
@@ -544,6 +555,116 @@ def _parse_docx(
         return [], f"DOCX parsing failed ({type(error).__name__})"
 
 
+def parse_spreadsheet_rows(
+    source_file: str,
+    data: bytes,
+) -> tuple[list[tuple[str, list[str]]], str | None]:
+    extension = _extension(source_file)
+    rows: list[tuple[str, list[str]]] = []
+    try:
+        if extension == ".xlsx":
+            if not zipfile.is_zipfile(io.BytesIO(data)):
+                return [], "File extension is XLSX but content is not a valid Office archive"
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                entries = archive.infolist()
+                if len(entries) > ScanLimits().max_archive_entries:
+                    return [], "XLSX contains too many archive entries"
+                names: set[str] = set()
+                total_size = 0
+                limits = ScanLimits()
+                for entry in entries:
+                    name = _validate_archive_entry(entry, limits)
+                    if name in names:
+                        return [], "XLSX contains duplicate archive paths"
+                    names.add(name)
+                    if not entry.is_dir():
+                        total_size += entry.file_size
+                        if total_size > limits.max_archive_total_bytes:
+                            return [], "XLSX expanded size exceeds the analysis limit"
+                if not {"[Content_Types].xml", "xl/workbook.xml"}.issubset(names):
+                    return [], "Office archive is not an XLSX workbook"
+
+            from openpyxl import load_workbook
+            from openpyxl.utils.exceptions import InvalidFileException
+
+            try:
+                workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            except InvalidFileException as error:
+                return [], f"Spreadsheet parsing failed ({type(error).__name__})"
+            try:
+                if len(workbook.worksheets) > 20:
+                    return [], "XLSX contains too many worksheets"
+                for worksheet in workbook.worksheets:
+                    if (
+                        worksheet.max_row is not None
+                        and worksheet.max_row > 1000
+                    ) or (
+                        worksheet.max_column is not None
+                        and worksheet.max_column > 100
+                    ):
+                        return [], "Spreadsheet exceeds the 1,000-row or 100-column analysis limit"
+                    column_limit = min(worksheet.max_column or 101, 101)
+                    for row_number, cells in enumerate(
+                        worksheet.iter_rows(max_row=1001, max_col=column_limit),
+                        start=1,
+                    ):
+                        if row_number > 1000 or len(cells) > 100:
+                            return [], "Spreadsheet exceeds the 1,000-row or 100-column analysis limit"
+                        values = [
+                            "" if cell.value is None else str(cell.value).strip()[:512]
+                            for cell in cells
+                        ]
+                        if any(values):
+                            rows.append((f"sheet:{worksheet.title}:row:{row_number}", values))
+            finally:
+                workbook.close()
+        elif extension == ".xls":
+            if not data.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+                return [], "File extension is XLS but the binary Excel signature is invalid"
+            import xlrd
+
+            try:
+                workbook = xlrd.open_workbook(file_contents=data, on_demand=True)
+            except xlrd.biffh.XLRDError as error:
+                return [], f"Spreadsheet parsing failed ({type(error).__name__})"
+            try:
+                if workbook.nsheets > 20:
+                    return [], "XLS contains too many worksheets"
+                for worksheet in workbook.sheets():
+                    if worksheet.nrows > 1000 or worksheet.ncols > 100:
+                        return [], "Spreadsheet exceeds the 1,000-row or 100-column analysis limit"
+                    for row_number in range(worksheet.nrows):
+                        values = [
+                            str(worksheet.cell_value(row_number, column)).strip()[:512]
+                            for column in range(worksheet.ncols)
+                        ]
+                        if any(values):
+                            rows.append((
+                                f"sheet:{worksheet.name}:row:{row_number + 1}",
+                                values,
+                            ))
+            finally:
+                workbook.release_resources()
+        else:
+            return [], "File is not a supported Excel workbook"
+    except ImportError:
+        parser = "openpyxl" if extension == ".xlsx" else "xlrd"
+        return [], f"Excel parser unavailable ({parser})"
+    except ScanError as error:
+        return [], str(error)
+    except (
+        EOFError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+    ) as error:
+        return [], f"Spreadsheet parsing failed ({type(error).__name__})"
+    return rows, None if rows else "Spreadsheet contains no extractable cell values"
+
+
 def _validate_archive_entry(info: zipfile.ZipInfo, limits: ScanLimits) -> str:
     original = info.filename
     normalized = original.replace("\\", "/")
@@ -576,15 +697,21 @@ def _extract_upload_files(
     data: bytes,
     limits: ScanLimits,
     deadline: float | None = None,
+    supported_extensions: set[str] | None = None,
 ) -> tuple[list[tuple[str, bytes, str]], list[dict[str, str]]]:
     extension = _extension(filename)
+    allowed_extensions = supported_extensions or SUPPORTED_UPLOADS
     if extension != ".zip":
-        if extension not in SUPPORTED_UPLOADS:
+        if extension not in allowed_extensions:
             raise ScanError(f"Unsupported file type: {extension or '(no extension)'}")
         if extension == ".docx" and not zipfile.is_zipfile(io.BytesIO(data)):
             raise ScanError("File extension is DOCX but content is not a valid Office archive")
         if extension == ".pdf" and not data.lstrip().startswith(b"%PDF-"):
             raise ScanError("File extension is PDF but PDF signature is invalid")
+        if extension in {".xlsx", ".xls"}:
+            _, reason = parse_spreadsheet_rows(filename, data)
+            if reason and not reason.startswith("Spreadsheet contains no extractable"):
+                raise ScanError(reason)
         if extension in {".txt", ".md", ".markdown", ".csv"}:
             try:
                 data.decode("utf-8-sig")
@@ -623,7 +750,7 @@ def _extract_upload_files(
                     raise ScanError("ZIP entry size does not match its directory record")
                 if (
                     extension not in TEXT_ANALYSIS_EXTENSIONS
-                    and extension not in SUPPORTED_UPLOADS - {".zip"}
+                    and extension not in allowed_extensions - {".zip"}
                     and not (extension == ".xml" and PurePosixPath(safe_path).name.casefold() == "coverage.xml")
                     and not (
                         extension == ".xml"
@@ -764,6 +891,56 @@ def scan_uploads(
                 skipped.append({"file": filename, "reason": "dependency manifest could not be parsed"})
             continue
 
+        if extension in {".xlsx", ".xls"}:
+            spreadsheet_rows, reason = parse_spreadsheet_rows(filename, data)
+            if reason:
+                skipped.append({"file": filename, "reason": reason})
+            else:
+                sheet_headers: dict[str, list[str]] = {}
+                for location, cells in spreadsheet_rows:
+                    sheet_name, _, row_number = location.partition(":row:")
+                    if row_number == "1":
+                        sheet_headers[sheet_name] = cells
+                        if len(cells) == 2 and any(
+                            pattern.match(f"{cells[0]}: {cells[1]}")
+                            for pattern in _EXPLICIT_METRIC_PATTERNS.values()
+                        ):
+                            _scan_text(
+                                f"{cells[0]}: {cells[1]}",
+                                filename,
+                                findings,
+                                candidates,
+                                documented_facts,
+                                location_prefix=location,
+                                deadline=deadline,
+                                extract_document_facts=True,
+                            )
+                        continue
+                    headers = sheet_headers.get(sheet_name, [])
+                    labeled_cells = [
+                        f"{header.replace('_', ' ')}: {value}"
+                        for header, value in zip(headers, cells)
+                        if header.strip() and value.strip()
+                    ]
+                    explicit_pair = (
+                        f"{cells[0]}: {cells[1]}"
+                        if len(cells) == 2
+                        and any(pattern.match(f"{cells[0]}: {cells[1]}") for pattern in _EXPLICIT_METRIC_PATTERNS.values())
+                        else ""
+                    )
+                    _scan_text(
+                        explicit_pair or "\n".join(labeled_cells) or " | ".join(cells),
+                        filename,
+                        findings,
+                        candidates,
+                        documented_facts,
+                        location_prefix=location,
+                        deadline=deadline,
+                        extract_document_facts=True,
+                    )
+                analyzed.append(filename)
+            continue
+
         if extension == ".csv":
             success, reason = _parse_csv(data, filename, findings, candidates, deadline)
             if success:
@@ -861,7 +1038,7 @@ def scan_uploads(
     if any(item["reason"].startswith("PDF") or "OCR" in item["reason"] for item in skipped):
         limitations.append("Scanned-image OCR is not configured; non-extractable PDF pages may contain unanalyzed evidence.")
     parser_versions: dict[str, str] = {}
-    for package in ("pypdf", "python-docx"):
+    for package in ("pypdf", "python-docx", "openpyxl", "xlrd"):
         try:
             parser_versions[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
@@ -877,6 +1054,10 @@ def scan_uploads(
         "languages": sorted(languages),
         "project_structure": {
             "file_count": len(project_files),
+            "source_file_count": sum(
+                _extension(name) in TEXT_PROJECT_EXTENSIONS
+                for name, _, _ in project_files
+            ),
             "has_source_code": any(_extension(name) in TEXT_PROJECT_EXTENSIONS for name, _, _ in project_files),
             "has_tests": any(
                 "test" in name.casefold().split("/")

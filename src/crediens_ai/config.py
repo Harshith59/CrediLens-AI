@@ -38,8 +38,8 @@ DEFAULT_POLICY_BANDS = {
 
 DEFAULT_MODEL_METADATA = {
     "project-risk-v1": {
-        "model_family": "Late-fusion ensemble",
-        "description": "Reference implementation for project risk scoring",
+        "model_family": "Cross-validated selected classifier",
+        "description": "Experimental synthetic IT project-risk model selected on training-fold metrics",
     },
     "equipment-risk-v1": {
         "model_family": "Gradient-boosted risk model",

@@ -191,7 +191,7 @@
           <section id="service-upload-section" class="section" hidden>
             <h3>Attach supporting files (optional)</h3>
             <p id="service-upload-guidance" class="notice"></p>
-            <p class="notice">Files are validated for this service only. They are not extracted, analyzed, or used to fill assessment inputs, and are not saved after validation.</p>
+            <p id="service-upload-processing-note" class="notice">Files are validated for this service only. They are not saved after validation.</p>
             <label class="upload-dropzone" id="service-upload-dropzone" for="service-upload-files">
               <span>
                 <strong>Drop files here or choose files</strong>
@@ -204,6 +204,7 @@
               <button id="service-upload-submit" class="secondary" type="button" disabled>Validate files</button>
             </div>
             <p id="service-upload-status" class="notice" role="status" aria-live="polite"></p>
+            <div id="service-upload-result" aria-live="polite"></div>
           </section>
           <p id="sample-label" class="sample-note">Loading synthetic sample inputs…</p>
           <div class="actions">
@@ -220,16 +221,19 @@
       <div class="section">
         <h2>Upload files for a first look</h2>
         <p class="notice">Choose up to 3 related files. We inspect file contents without running code, tests, scripts, installers, or builds. Uploads and results are not saved to private audit history. Do not upload secrets or sensitive personal information.</p>
-        <p class="notice">Supported formats: ZIP, PDF, DOCX, TXT, Markdown, and CSV. Public upload limits: 2 MiB combined, 1 MiB per file, 100 archive entries, and 512 KiB per archive member. Image-only PDF OCR is not available.</p>
+        <p class="notice">Supported formats: ZIP, PDF, DOCX, TXT, Markdown, CSV, XLSX, and XLS. Public upload limits: 2 MiB combined, 1 MiB per file, 100 archive entries, and 512 KiB per archive member. Image-only PDF OCR is not available. Project files are read as data only; source code, tests, and builds are never run.</p>
         <form id="project-scan-form">
           <label class="upload-dropzone" id="project-upload-dropzone" for="project-scan-files">
             <span>
               <strong>Drop files here or choose files</strong>
-              <p>ZIP · PDF · DOCX · TXT · MD · MARKDOWN · CSV</p>
+              <p>ZIP · PDF · DOCX · TXT · MD · CSV · XLSX · XLS</p>
             </span>
-            <input id="project-scan-files" type="file" accept=".zip,.pdf,.docx,.txt,.md,.markdown,.csv" multiple required hidden>
+            <input id="project-scan-files" type="file" accept=".zip,.pdf,.docx,.txt,.md,.markdown,.csv,.xlsx,.xls" multiple required hidden>
           </label>
           <ul id="project-scan-file-list" class="upload-list" aria-live="polite"></ul>
+          <label for="project-repository-url">Optional public GitHub or GitLab repository URL</label>
+          <input id="project-repository-url" type="url" maxlength="500" placeholder="https://github.com/owner/repository">
+          <p class="result-detail">The URL is recorded as a reference only. CrediLens does not clone, fetch, or send requests to the repository.</p>
           <div class="actions">
             <button id="project-scan-submit" class="primary" type="submit" disabled>Analyze files</button>
           </div>
@@ -523,6 +527,7 @@
       if (activeUploadService !== key) {
         document.getElementById("service-upload-files").value = "";
         document.getElementById("service-upload-file-list").replaceChildren();
+        document.getElementById("service-upload-result").replaceChildren();
         setText(document.getElementById("service-upload-status"), "");
         document.getElementById("service-upload-status").className = "notice";
         document.getElementById("service-upload-submit").disabled = true;
@@ -535,6 +540,17 @@
         `Allowed: ${extensions.join(", ")} · Up to ${policy.max_files} files · ${Math.floor(policy.max_file_bytes / 1048576)} MiB each · ${Math.floor(policy.max_total_bytes / 1048576)} MiB combined`
       );
       setText(document.getElementById("service-upload-guidance"), policy.guidance);
+      const cyberAnalysisEnabled = key === "IT/CYBER";
+      setText(
+        document.getElementById("service-upload-processing-note"),
+        cyberAnalysisEnabled
+          ? "Cyber uploads are read for bounded evidence extraction only. Review extracted values and correct the guided questions before running the existing Cyber Risk assessment. Files and extracted contents are not saved."
+          : "Files are validated for this service only. They are not extracted or used to fill assessment inputs, and are not saved after validation."
+      );
+      setText(
+        document.getElementById("service-upload-submit"),
+        cyberAnalysisEnabled ? "Analyze security evidence" : "Validate files"
+      );
     }
 
     function validateServiceUploadSelection(files, policy) {
@@ -584,15 +600,32 @@
       }
       const body = new FormData();
       files.forEach((file) => body.append("files", file, file.name));
+      const cyberAnalysisEnabled = activeUploadService === "IT/CYBER";
       button.disabled = true;
       status.className = "notice";
-      setText(status, "Validating file names, content signatures, sizes, and any archive metadata…");
+      document.getElementById("service-upload-result").replaceChildren();
+      setText(
+        status,
+        cyberAnalysisEnabled
+          ? "Validating security uploads and extracting supported evidence…"
+          : "Validating file names, content signatures, sizes, and any archive metadata…"
+      );
       try {
-        const result = await api(`/api/demo/uploads/${encodeURIComponent(policy.industry)}/${encodeURIComponent(policy.risk_type)}`, {
+        const result = await api(
+          cyberAnalysisEnabled
+            ? "/api/demo/cyber-analysis"
+            : `/api/demo/uploads/${encodeURIComponent(policy.industry)}/${encodeURIComponent(policy.risk_type)}`,
+          {
           method: "POST",
           body,
           signal: AbortSignal.timeout(90000)
         });
+        if (cyberAnalysisEnabled) {
+          renderCyberEvidence(result.report);
+          status.className = "success";
+          setText(status, "Evidence extraction complete. Verify the preview and guided answers; no security verdict was produced.");
+          return;
+        }
         const list = document.getElementById("service-upload-file-list");
         list.replaceChildren();
         result.files.forEach((file) => {
@@ -613,18 +646,116 @@
       }
     }
 
+    function renderCyberEvidence(report) {
+      const target = document.getElementById("service-upload-result");
+      target.replaceChildren();
+      const heading = document.createElement("h4");
+      setText(heading, "Cyber evidence preview · review before assessment");
+      const explanation = document.createElement("p");
+      explanation.className = "notice";
+      setText(
+        explanation,
+        `${report.files_analyzed.length} file(s) contained recognized evidence. ` +
+        "Values have not been independently verified. Correct them in the guided questions above; unknown or conflicting values remain blank."
+      );
+      const table = document.createElement("table");
+      table.className = "scan-metric-table";
+      const header = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      ["Security question", "Extracted value", "Source and status"].forEach((label) => {
+        const cell = document.createElement("th");
+        setText(cell, label);
+        headerRow.appendChild(cell);
+      });
+      header.appendChild(headerRow);
+      const body = document.createElement("tbody");
+      const fields = {
+        failed_logins: "Failed login attempts",
+        vulnerabilities: "Reported vulnerabilities",
+        critical_vulnerabilities: "Vulnerabilities explicitly marked Critical",
+        patch_age: "Days since patch",
+        mfa_coverage: "MFA coverage (%)"
+      };
+      Object.entries(fields).forEach(([name, label]) => {
+        const metric = report.metrics[name];
+        const row = document.createElement("tr");
+        const nameCell = document.createElement("th");
+        setText(nameCell, label);
+        const valueCell = document.createElement("td");
+        setText(valueCell, metric.value === null ? "Unknown — answer the guided question" : metric.value);
+        const sourceCell = document.createElement("td");
+        const sources = metric.evidence.map((item) =>
+          `${item.source_file} (${item.source_location}; ${item.extraction_method})`
+        );
+        setText(sourceCell, `${metric.status}${sources.length ? ` · ${sources.join("; ")}` : " · no reliable evidence found"}`);
+        row.append(nameCell, valueCell, sourceCell);
+        body.appendChild(row);
+        const input = document.getElementById(`feature-${name}`);
+        if (input) input.value = metric.value === null ? "" : String(metric.value);
+      });
+      table.append(header, body);
+      target.append(heading, explanation, table);
+      if (report.files_skipped.length) {
+        const skipped = document.createElement("p");
+        skipped.className = "result-detail";
+        setText(skipped, report.files_skipped.map((item) => `${item.file}: ${item.reason}`).join(" · "));
+        target.appendChild(skipped);
+      }
+      const limitation = document.createElement("p");
+      limitation.className = "result-caveat";
+      setText(limitation, report.disclaimer);
+      const assessButton = document.createElement("button");
+      assessButton.className = "primary";
+      assessButton.type = "button";
+      setText(assessButton, "Run Cyber Risk assessment with reviewed answers");
+      assessButton.addEventListener("click", async () => {
+        const assessmentForm = document.getElementById("assessment-form");
+        if (!assessmentForm.reportValidity()) return;
+        await runAssessment(false);
+        document.getElementById("assessment-result").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      actions.appendChild(assessButton);
+      target.append(limitation, actions);
+      document.getElementById("feature-fields").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
     function renderFeatureFields() {
       const module = currentModule();
       const container = document.getElementById("feature-fields");
       container.replaceChildren();
       if (!module) return;
       const categorical = module.categorical_features || {};
+      const cyberQuestions = {
+        failed_logins: {
+          label: "Failed login attempts in the period covered",
+          help: "Use a count from the supplied authentication logs. Do not estimate an unknown count."
+        },
+        vulnerabilities: {
+          label: "Vulnerabilities reported",
+          help: "Use the count shown by a security assessment or vulnerability report."
+        },
+        critical_vulnerabilities: {
+          label: "Vulnerabilities explicitly marked Critical",
+          help: "Count only findings the source explicitly labels Critical."
+        },
+        patch_age: {
+          label: "Days since the last security patch",
+          help: "Use a stated age or calculate it from a verified patch date; leave unknown values blank."
+        },
+        mfa_coverage: {
+          label: "Multi-factor authentication coverage (%)",
+          help: "Enter the reported percentage from 0 to 100."
+        }
+      };
+      const isCyber = industrySelect.value === "IT" && riskSelect.value === "CYBER";
       module.features.forEach((feature) => {
         const wrapper = document.createElement("div");
         const label = document.createElement("label");
         const id = `feature-${feature}`;
         label.htmlFor = id;
-        setText(label, feature.replaceAll("_", " "));
+        setText(label, isCyber ? cyberQuestions[feature]?.label : feature.replaceAll("_", " "));
         let input;
         if (categorical[feature]) {
           input = document.createElement("select");
@@ -645,6 +776,14 @@
         input.id = id;
         input.required = true;
         wrapper.append(label, input);
+        if (isCyber && cyberQuestions[feature]) {
+          const help = document.createElement("p");
+          help.className = "result-detail";
+          help.id = `help-${id}`;
+          setText(help, cyberQuestions[feature].help);
+          input.setAttribute("aria-describedby", help.id);
+          wrapper.appendChild(help);
+        }
         container.appendChild(wrapper);
       });
       fillSampleCase();
@@ -1018,6 +1157,35 @@
       summary.className = "result-explanation";
       setText(summary, `Detected: ${detection.label || "Analysis type needs confirmation"} · ${detection.confidence || "LOW"} confidence. ${detection.reason || ""} ${report.files_analyzed.length} file(s) analyzed; ${report.files_skipped.length} skipped. Evidence may be incomplete and must be checked.`);
       target.appendChild(summary);
+      const structure = report.project_structure || {};
+      const detailsHeading = document.createElement("h3");
+      setText(detailsHeading, "Project structure and documentation preview");
+      const details = document.createElement("ul");
+      const dependencyNames = [...new Set(
+        (report.manifests || []).flatMap((manifest) => manifest.dependencies || [])
+      )].sort();
+      const dependencyPreview = dependencyNames.slice(0, 100).join(", ");
+      [
+        `Files inspected: ${structure.file_count ?? "unknown"}; source files: ${structure.source_file_count ?? "unknown"}`,
+        `Languages: ${(report.languages || []).join(", ") || "not detected"}`,
+        `Project type: ${(report.project_type || []).join(", ") || "not detected"}`,
+        `Tests: ${structure.has_tests ? "test files detected" : "not detected"}; execution status: ${report.tests?.execution_status || "NOT_RUN"}`,
+        `Documentation: ${structure.has_documentation ? "detected" : "not detected"}; dependency manifest: ${structure.has_dependency_manifest ? "detected" : "not detected"}`,
+        `Dependencies listed in manifests: ${dependencyNames.length ? `${dependencyPreview}${dependencyNames.length > 100 ? `, and ${dependencyNames.length - 100} more` : ""}` : "none extracted"}`,
+        `Coverage: ${report.metrics?.test_coverage?.value ?? "not reported"}${report.metrics?.test_coverage?.value === null || report.metrics?.test_coverage?.value === undefined ? "" : "%"}`,
+        `Top-level paths: ${(structure.top_level_paths || []).join(", ") || "not detected"}`
+      ].forEach((value) => {
+        const item = document.createElement("li");
+        setText(item, value);
+        details.appendChild(item);
+      });
+      target.append(detailsHeading, details);
+      if (report.repository_reference) {
+        const repository = document.createElement("p");
+        repository.className = "notice";
+        setText(repository, `Repository reference: ${report.repository_reference.url} · ${report.repository_reference.note}`);
+        target.appendChild(repository);
+      }
 
       const categoryField = document.createElement("div");
       categoryField.className = "fields";
@@ -1342,6 +1510,8 @@
       }
       const form = new FormData();
       selectedFiles.forEach((file) => form.append("files", file, file.name));
+      const repositoryUrl = document.getElementById("project-repository-url").value.trim();
+      if (repositoryUrl) form.append("repository_url", repositoryUrl);
       button.disabled = true;
       status.className = "notice";
       setText(status, "Step 1 of 3 · Validating file types and size…");
@@ -1379,7 +1549,7 @@
     }
 
     function validateProjectFiles(files) {
-      const supportedExtensions = new Set([".zip", ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv"]);
+      const supportedExtensions = new Set([".zip", ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".xls"]);
       if (files.length > 3) return "Choose no more than 3 related files.";
       let totalBytes = 0;
       for (const file of files) {
