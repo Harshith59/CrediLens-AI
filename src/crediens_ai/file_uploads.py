@@ -23,6 +23,7 @@ _MAX_COMPRESSION_RATIO = 100
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 _DOCUMENT_EXTENSIONS = {".pdf", ".csv", ".xlsx", ".xls", ".docx", ".txt"}
 _CYBER_LOG_EXTENSIONS = {".log"}
+_EQUIPMENT_LOG_EXTENSIONS = {".log"}
 
 
 @dataclass(frozen=True)
@@ -49,12 +50,12 @@ _POLICIES: dict[tuple[str, str], UploadPolicy] = {
         "Upload security reports, CSV/Excel vulnerability tables, TXT/LOG events, or a ZIP of relevant logs. Images are validated but not scanned (OCR is unavailable).",
     ),
     ("MANUFACTURING", "EQUIPMENT"): UploadPolicy(
-        frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS),
-        "Upload maintenance records, inspection documents, spreadsheets, or equipment images.",
+        frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | _EQUIPMENT_LOG_EXTENSIONS),
+        "Upload maintenance records, inspection reports, equipment history, CSV/Excel records, machine logs, or inspection images. Images are validated but not read (image text extraction is unavailable).",
     ),
     ("MANUFACTURING", "SUPPLY_CHAIN"): UploadPolicy(
-        frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS),
-        "Upload supplier documents, delivery spreadsheets, or clear supporting images.",
+        frozenset(_DOCUMENT_EXTENSIONS),
+        "Upload supplier lists, inventory or purchase records, delivery history, CSV/Excel sheets, or PDF reports. Images and ZIP archives are not accepted.",
     ),
 }
 

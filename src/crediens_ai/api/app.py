@@ -23,6 +23,7 @@ from src.crediens_ai.file_uploads import (
 )
 from src.crediens_ai.industry.registry import IndustryRegistry
 from src.crediens_ai.models.artifacts import load_model_artifact
+from src.crediens_ai.manufacturing_evidence import analyze_manufacturing_uploads
 from src.crediens_ai.project_scanner import ScanError, scan_uploads
 from src.crediens_ai.project_scanner.cyber import scan_cyber_uploads
 from src.crediens_ai.project_scanner.detection import category_options, detect_analysis_category
@@ -389,11 +390,13 @@ async def limit_demo_request_size(
     elif (
         request.url.path in {"/api/v1/project-scan", "/api/demo/file-analysis"}
         or request.url.path.startswith("/api/demo/uploads/")
+        or request.url.path.startswith("/api/demo/manufacturing-evidence/")
     ):
         is_public_demo = request.url.path == "/api/demo/file-analysis"
         is_service_upload = request.url.path.startswith("/api/demo/uploads/")
+        is_manufacturing_upload = request.url.path.startswith("/api/demo/manufacturing-evidence/")
         try:
-            if not is_public_demo and not is_service_upload:
+            if not is_public_demo and not is_service_upload and not is_manufacturing_upload:
                 require_role("analyst")(request.headers.get("X-API-Key"))
         except HTTPException as error:
             return JSONResponse(
@@ -410,7 +413,7 @@ async def limit_demo_request_size(
                 return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
             if is_public_demo:
                 max_upload_size = 2 * 1024 * 1024
-            elif is_service_upload:
+            elif is_service_upload or is_manufacturing_upload:
                 max_upload_size = 8 * 1024 * 1024
             else:
                 max_upload_size = ScanLimits.from_environment().max_upload_bytes
@@ -508,6 +511,27 @@ async def _read_service_uploads(
             content.extend(chunk)
         uploads.append((upload.filename or "", bytes(content)))
     return uploads
+
+
+@app.post("/api/demo/manufacturing-evidence/{risk_type}")
+async def manufacturing_evidence(
+    risk_type: str,
+    files: list[UploadFile] = File(...),
+) -> Dict[str, Any]:
+    try:
+        policy = get_upload_policy("MANUFACTURING", risk_type)
+        uploads = await _read_service_uploads(
+            files,
+            policy["max_files"],
+            policy["max_file_bytes"],
+            policy["max_total_bytes"],
+        )
+        return analyze_manufacturing_uploads(risk_type, uploads)
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
 
 
 @app.post("/api/demo/uploads/{industry}/{risk_type}")

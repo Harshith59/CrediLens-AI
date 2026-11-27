@@ -187,6 +187,7 @@
             <div><label for="industry">Industry</label><select id="industry" required></select></div>
             <div><label for="risk-type">Risk type</label><select id="risk-type" required></select></div>
           </div>
+          <section id="manufacturing-guidance" class="section" hidden aria-live="polite"></section>
           <div id="feature-fields" class="fields"></div>
           <section id="service-upload-section" class="section" hidden>
             <h3>Attach supporting files (optional)</h3>
@@ -284,6 +285,9 @@
     let modules = {};
     let uploadPolicies = {};
     let activeUploadService = "";
+    let manufacturingGuideService = "";
+    let manufacturingGuideStep = 0;
+    let manufacturingAnswers = {};
     let currentAssessment = null;
     let workspaceApiKey = "";
     let projectScanReport = null;
@@ -499,7 +503,7 @@
       riskSelect.value = riskType;
       renderFeatureFields();
       renderServiceUpload();
-      fillSampleCase();
+      if (industry !== "MANUFACTURING") fillSampleCase();
       document.querySelector('.tab[data-panel="assessment"]').click();
     }
 
@@ -541,16 +545,31 @@
       );
       setText(document.getElementById("service-upload-guidance"), policy.guidance);
       const cyberAnalysisEnabled = key === "IT/CYBER";
+      const manufacturingAnalysis = key.startsWith("MANUFACTURING/");
       setText(
         document.getElementById("service-upload-processing-note"),
         cyberAnalysisEnabled
           ? "Cyber uploads are read for bounded evidence extraction only. Review extracted values and correct the guided questions before running the existing Cyber Risk assessment. Files and extracted contents are not saved."
-          : "Files are validated for this service only. They are not extracted or used to fill assessment inputs, and are not saved after validation."
+          : manufacturingAnalysis
+            ? key === "MANUFACTURING/EQUIPMENT"
+              ? "Only explicitly labelled values supported by the existing model are extracted. Review and correct each value. Unknown values stay blank; inspection images are validated but not read. Files and extracted contents are not saved."
+              : "Only explicitly labelled values supported by the existing model are extracted. Review and correct each value. Unknown values stay blank; images and ZIP archives are not accepted. Files and extracted contents are not saved."
+            : "Files are validated for this service only. They are not extracted or used to fill assessment inputs, and are not saved after validation."
       );
       setText(
         document.getElementById("service-upload-submit"),
-        cyberAnalysisEnabled ? "Analyze security evidence" : "Validate files"
+        cyberAnalysisEnabled
+          ? "Analyze security evidence"
+          : manufacturingAnalysis
+            ? "Extract labelled values for review"
+            : "Validate files"
       );
+      if (manufacturingGuideService !== key) {
+        manufacturingGuideService = key.startsWith("MANUFACTURING/") ? key : "";
+        manufacturingGuideStep = 0;
+        manufacturingAnswers = {};
+      }
+      renderManufacturingGuidance();
     }
 
     function validateServiceUploadSelection(files, policy) {
@@ -601,6 +620,7 @@
       const body = new FormData();
       files.forEach((file) => body.append("files", file, file.name));
       const cyberAnalysisEnabled = activeUploadService === "IT/CYBER";
+      const manufacturingAnalysis = activeUploadService.startsWith("MANUFACTURING/");
       button.disabled = true;
       status.className = "notice";
       document.getElementById("service-upload-result").replaceChildren();
@@ -608,9 +628,26 @@
         status,
         cyberAnalysisEnabled
           ? "Validating security uploads and extracting supported evidence…"
-          : "Validating file names, content signatures, sizes, and any archive metadata…"
+          : manufacturingAnalysis
+            ? "Validating records and looking only for labelled values supported by the existing model…"
+            : "Validating file names, content signatures, sizes, and any archive metadata…"
       );
       try {
+        if (manufacturingAnalysis) {
+          const riskType = activeUploadService.split("/")[1];
+          const result = await api(
+            `/api/demo/manufacturing-evidence/${encodeURIComponent(riskType)}`,
+            {
+              method: "POST",
+              body,
+              signal: AbortSignal.timeout(90000)
+            }
+          );
+          renderManufacturingEvidence(result);
+          status.className = "success";
+          setText(status, "Evidence preview ready. Confirm or correct extracted values; no normal condition or risk result was inferred.");
+          return;
+        }
         const result = await api(
           cyberAnalysisEnabled
             ? "/api/demo/cyber-analysis"
@@ -644,6 +681,221 @@
       } finally {
         button.disabled = false;
       }
+    }
+
+    function manufacturingQuestionSet() {
+      if (activeUploadService === "MANUFACTURING/EQUIPMENT") {
+        return [
+          { key: "machine_type", label: "What type of machine is this?", type: "text", hint: "Optional context; this answer is not an input to the existing score." },
+          { key: "machine_age", label: "How old is the machine, in years?", type: "number", hint: "Enter the age only if you know it. It maps to the existing machine-age input." },
+          { key: "breakdowns", label: "Has it experienced breakdowns?", type: "select", options: ["Never", "Once", "Several times", "Frequently", "Unknown"] },
+          { key: "maintenance_history", label: "Is routine maintenance up to date?", type: "select", options: ["Current", "Late", "Overdue", "Unknown"], modelField: "maintenance_history" },
+          { key: "maintenance_frequency", label: "How often is routine maintenance performed?", type: "select", options: ["As scheduled by the manufacturer", "Monthly", "Quarterly", "Yearly", "Irregularly", "Unknown"], hint: "This provides context only; it is not converted into a model value." },
+          { key: "symptoms", label: "Have you noticed unusual noise, vibration or overheating?", type: "select", options: ["No unusual signs", "Unusual noise", "Unusual vibration", "Overheating", "More than one sign", "Unknown"] },
+          { key: "operating_normally", label: "Is the machine operating normally now?", type: "select", options: ["Yes", "No", "Intermittently", "Unknown"] }
+        ];
+      }
+      if (activeUploadService === "MANUFACTURING/SUPPLY_CHAIN") {
+        return [
+          { key: "supplier_count", label: "How many suppliers are involved?", type: "number", hint: "Optional context; this count is not converted into supplier concentration." },
+          { key: "delivery_frequency", label: "Are deliveries frequently delayed?", type: "select", options: ["Never", "Sometimes", "Often", "Currently disrupted", "Unknown"] },
+          { key: "critical_materials", label: "Are critical materials available?", type: "select", options: ["Available", "At risk", "Some are unavailable", "Unknown"] },
+          { key: "alternative_suppliers", label: "Are alternative suppliers available?", type: "select", options: ["Yes", "No", "Unknown"] },
+          { key: "current_disruptions", label: "Are there current supply disruptions?", type: "select", options: ["Yes", "No", "Unknown"] }
+        ];
+      }
+      return [];
+    }
+
+    function renderManufacturingGuidance() {
+      const target = document.getElementById("manufacturing-guidance");
+      target.replaceChildren();
+      const questions = manufacturingQuestionSet();
+      target.hidden = questions.length === 0;
+      if (!questions.length) return;
+
+      const heading = document.createElement("h3");
+      setText(heading, activeUploadService.endsWith("/EQUIPMENT") ? "Equipment questions" : "Supply chain questions");
+      const note = document.createElement("p");
+      note.className = "notice";
+      setText(note, "Answer one question at a time. Use “Skip / unknown” when you do not know. These plain-language answers provide context; only fields that directly match the existing model are used in its score.");
+      const progress = document.createElement("p");
+      progress.className = "result-detail";
+      const summary = document.createElement("div");
+      summary.className = "manufacturing-answer-summary";
+
+      if (manufacturingGuideStep >= questions.length) {
+        setText(progress, `Questions complete · ${questions.length} of ${questions.length}`);
+        questions.forEach((question) => {
+          const row = document.createElement("p");
+          const answer = manufacturingAnswers[question.key];
+          setText(row, `${question.label} ${answer === undefined || answer === "" ? "Unknown / skipped" : answer}`);
+          summary.appendChild(row);
+        });
+        const edit = document.createElement("button");
+        edit.className = "secondary";
+        edit.type = "button";
+        setText(edit, "Review answers");
+        edit.addEventListener("click", () => {
+          manufacturingGuideStep = 0;
+          renderManufacturingGuidance();
+        });
+        target.append(heading, note, progress, summary, edit);
+        return;
+      }
+
+      const question = questions[manufacturingGuideStep];
+      setText(progress, `Question ${manufacturingGuideStep + 1} of ${questions.length}`);
+      const label = document.createElement("label");
+      label.htmlFor = "manufacturing-guided-answer";
+      setText(label, question.label);
+      let input;
+      if (question.type === "select") {
+        input = document.createElement("select");
+        const unknown = document.createElement("option");
+        unknown.value = "";
+        setText(unknown, "Skip / unknown");
+        input.appendChild(unknown);
+        question.options.forEach((value) => {
+          const option = document.createElement("option");
+          option.value = value;
+          setText(option, value);
+          input.appendChild(option);
+        });
+      } else {
+        input = document.createElement("input");
+        input.type = question.type;
+        if (question.type === "number") {
+          input.min = "0";
+          input.step = "any";
+        }
+        input.placeholder = "Skip if unknown";
+      }
+      input.id = "manufacturing-guided-answer";
+      input.value = manufacturingAnswers[question.key] || "";
+      const feedback = document.createElement("p");
+      feedback.className = "error";
+      feedback.setAttribute("role", "alert");
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const previous = document.createElement("button");
+      previous.className = "secondary";
+      previous.type = "button";
+      previous.disabled = manufacturingGuideStep === 0;
+      setText(previous, "Previous");
+      previous.addEventListener("click", () => {
+        manufacturingGuideStep = Math.max(0, manufacturingGuideStep - 1);
+        renderManufacturingGuidance();
+      });
+      const next = document.createElement("button");
+      next.className = "primary";
+      next.type = "button";
+      setText(next, manufacturingGuideStep === questions.length - 1 ? "Finish questions" : "Next");
+      next.addEventListener("click", () => {
+        const value = input.value.trim();
+        if (question.type === "number" && value !== "") {
+          const number = Number(value);
+          if (!Number.isFinite(number) || number < 0 || (question.key === "supplier_count" && !Number.isInteger(number))) {
+            setText(feedback, question.key === "supplier_count"
+              ? "Enter a whole supplier count of zero or more, or skip if unknown."
+              : "Enter an age of zero or more, or skip if unknown.");
+            return;
+          }
+        }
+        manufacturingAnswers[question.key] = value;
+        if (question.key === "machine_age") {
+          const ageInput = document.getElementById("feature-machine_age");
+          if (ageInput) ageInput.value = value;
+        }
+        if (question.modelField) {
+          const modelInput = document.getElementById(`feature-${question.modelField}`);
+          if (modelInput) modelInput.value = value;
+        }
+        manufacturingGuideStep += 1;
+        renderManufacturingGuidance();
+      });
+      const skip = document.createElement("button");
+      skip.className = "secondary";
+      skip.type = "button";
+      setText(skip, "Skip / unknown");
+      skip.addEventListener("click", () => {
+        manufacturingAnswers[question.key] = "";
+        if (question.key === "machine_age" || question.modelField) {
+          const modelInput = document.getElementById(`feature-${question.modelField || question.key}`);
+          if (modelInput) modelInput.value = "";
+        }
+        manufacturingGuideStep += 1;
+        renderManufacturingGuidance();
+      });
+      actions.append(previous, skip, next);
+      target.append(heading, note, progress, label, input, feedback);
+      if (question.hint) {
+        const hint = document.createElement("p");
+        hint.className = "result-detail";
+        setText(hint, question.hint);
+        target.appendChild(hint);
+      }
+      target.appendChild(actions);
+    }
+
+    function renderManufacturingEvidence(report) {
+      const target = document.getElementById("service-upload-result");
+      target.replaceChildren();
+      const heading = document.createElement("h4");
+      setText(heading, "Extracted values · confirm before assessment");
+      const note = document.createElement("p");
+      note.className = "notice";
+      const found = report.files_analyzed.length;
+      setText(note, `${found} file(s) contained recognized, labelled model values. These are unverified source evidence—not a machine or supplier status. Unknown or conflicting values remain blank; a blank does not mean normal.`);
+      const table = document.createElement("table");
+      table.className = "scan-metric-table";
+      const header = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      ["Model input", "Extracted value", "Source / review status"].forEach((value) => {
+        const cell = document.createElement("th");
+        setText(cell, value);
+        headerRow.appendChild(cell);
+      });
+      header.appendChild(headerRow);
+      const body = document.createElement("tbody");
+      Object.entries(report.metrics).forEach(([name, metric]) => {
+        const row = document.createElement("tr");
+        const label = document.createElement("th");
+        setText(label, name.replaceAll("_", " "));
+        const value = document.createElement("td");
+        const input = document.getElementById(`feature-${name}`);
+        if (input) input.value = metric.value === null ? "" : String(metric.value);
+        setText(value, metric.value === null
+          ? (metric.status === "conflicting_evidence" ? "Conflicting — unknown" : "Unknown — no value found")
+          : String(metric.value));
+        const source = document.createElement("td");
+        const references = metric.evidence.map((item) =>
+          `${item.source_file} (${item.source_location}; ${item.extraction_method})`
+        );
+        setText(source, `${metric.status}${references.length ? ` · ${references.join("; ")}` : " · no source value"}`);
+        row.append(label, value, source);
+        body.appendChild(row);
+      });
+      table.append(header, body);
+      target.append(heading, note, table);
+      if (report.files_skipped.length) {
+        const skipped = document.createElement("ul");
+        report.files_skipped.forEach((item) => {
+          const row = document.createElement("li");
+          setText(row, `${item.file}: ${item.reason}`);
+          skipped.appendChild(row);
+        });
+        target.appendChild(skipped);
+      }
+      const missing = document.createElement("p");
+      missing.className = "result-caveat";
+      setText(missing, report.missing_information.length
+        ? `The current ${report.risk_type === "EQUIPMENT" ? "Equipment" : "Supply Chain"} model still needs confirmed values for: ${report.missing_information.join(", ")}. These are unknown, not zero. Do not guess; the existing score cannot run until required inputs are available.`
+        : "A value was found for each current model input. Review each value and source, then correct any errors in the fields above.");
+      target.appendChild(missing);
+      target.appendChild(document.createElement("p"));
+      target.lastChild.className = "result-detail";
+      setText(target.lastChild, report.analysis_limitations.join(" "));
     }
 
     function renderCyberEvidence(report) {
@@ -727,6 +979,20 @@
       container.replaceChildren();
       if (!module) return;
       const categorical = module.categorical_features || {};
+      const manufacturing = industrySelect.value === "MANUFACTURING";
+      const equipmentLabels = {
+        machine_age: ["Machine age (years)", "Use a known age or a value stated in the records."],
+        vibration: ["Vibration reading from a report", "Optional. Use the reported value as written; do not estimate. The model's measurement unit is not specified."],
+        temperature: ["Temperature reading from a report", "Optional. Use the reported value as written; do not estimate. The model's unit is not specified."],
+        maintenance_history: ["Maintenance status", "Choose Current, Late or Overdue only when confirmed. Unknown is not treated as Current."],
+        operating_hours: ["Operating hours from a report", "Optional. Use a documented total; do not estimate."]
+      };
+      const supplyLabels = {
+        supplier_reliability: ["Supplier reliability (%) from records", "Use an explicitly reported percentage only."],
+        delivery_delay: ["Delivery delay (days) from records", "Use a reported number of days only; frequency alone is not converted into days."],
+        inventory_level: ["Inventory level (%) from records", "Use an explicitly reported percentage only."],
+        supplier_concentration: ["Supplier concentration (%) from records", "Supplier count alone is not enough to calculate concentration."]
+      };
       const cyberQuestions = {
         failed_logins: {
           label: "Failed login attempts in the period covered",
@@ -750,12 +1016,20 @@
         }
       };
       const isCyber = industrySelect.value === "IT" && riskSelect.value === "CYBER";
+      const manufacturingLabels = riskSelect.value === "EQUIPMENT" ? equipmentLabels : supplyLabels;
       module.features.forEach((feature) => {
         const wrapper = document.createElement("div");
         const label = document.createElement("label");
         const id = `feature-${feature}`;
         label.htmlFor = id;
-        setText(label, isCyber ? cyberQuestions[feature]?.label : feature.replaceAll("_", " "));
+        setText(
+          label,
+          isCyber
+            ? cyberQuestions[feature]?.label
+            : manufacturing
+              ? manufacturingLabels[feature]?.[0]
+              : feature.replaceAll("_", " ")
+        );
         let input;
         if (categorical[feature]) {
           input = document.createElement("select");
@@ -774,8 +1048,21 @@
           if (bounds?.[1] !== null && bounds?.[1] !== undefined) input.max = String(bounds[1]);
         }
         input.id = id;
-        input.required = true;
+        input.required = !manufacturing;
+        if (manufacturing && input.tagName === "SELECT") {
+          const unknown = document.createElement("option");
+          unknown.value = "";
+          setText(unknown, "Unknown / leave blank");
+          input.insertBefore(unknown, input.firstChild);
+          input.value = "";
+        }
         wrapper.append(label, input);
+        if (manufacturing) {
+          const help = document.createElement("p");
+          help.className = "result-detail";
+          setText(help, manufacturingLabels[feature]?.[1] || "Leave blank when the value is unknown.");
+          wrapper.appendChild(help);
+        }
         if (isCyber && cyberQuestions[feature]) {
           const help = document.createElement("p");
           help.className = "result-detail";
@@ -786,7 +1073,7 @@
         }
         container.appendChild(wrapper);
       });
-      fillSampleCase();
+      if (!manufacturing) fillSampleCase();
     }
 
     function fillSampleCase() {
@@ -1582,16 +1869,29 @@
     function assessmentPayload() {
       const module = currentModule();
       if (!module) throw new Error("Select an available industry and risk type first.");
+      const manufacturing = industrySelect.value === "MANUFACTURING";
       const data = {};
+      const missing = [];
       module.features.forEach((feature) => {
         const input = document.getElementById(`feature-${feature}`);
-        if (!input || input.value === "") throw new Error(`Enter a value for ${feature.replaceAll("_", " ")}.`);
+        if (!input || input.value === "") {
+          if (manufacturing) {
+            missing.push(input?.labels?.[0]?.textContent || feature.replaceAll("_", " "));
+            return;
+          }
+          throw new Error(`Enter a value for ${feature.replaceAll("_", " ")}.`);
+        }
         const value = input.tagName === "SELECT" ? input.value : Number(input.value);
         if (typeof value === "number" && !Number.isFinite(value)) {
           throw new Error(`${feature.replaceAll("_", " ")} must be a finite number.`);
         }
         data[feature] = value;
       });
+      if (manufacturing && missing.length) {
+        throw new Error(
+          `No score was produced. The existing ${riskSelect.value === "EQUIPMENT" ? "Equipment" : "Supply Chain"} model requires confirmed values for: ${missing.join(", ")}. Unknown values stay blank; do not enter a guess. Upload records or provide a value only when you can verify it.`
+        );
+      }
       return { industry: industrySelect.value, risk_type: riskSelect.value, data };
     }
 
@@ -1749,7 +2049,19 @@
       currentAssessment = null;
       document.getElementById("assessment-result").replaceChildren();
       errorBox.textContent = "";
+      if (industrySelect.value === "MANUFACTURING") {
+        manufacturingGuideStep = 0;
+        manufacturingAnswers = {};
+        document.getElementById("service-upload-files").value = "";
+        document.getElementById("service-upload-file-list").replaceChildren();
+        document.getElementById("service-upload-result").replaceChildren();
+        const uploadStatus = document.getElementById("service-upload-status");
+        uploadStatus.replaceChildren();
+        uploadStatus.className = "notice";
+        document.getElementById("service-upload-submit").disabled = true;
+      }
       renderFeatureFields();
+      renderManufacturingGuidance();
       const module = currentModule();
       module?.features.forEach((feature) => {
         const input = document.getElementById(`feature-${feature}`);

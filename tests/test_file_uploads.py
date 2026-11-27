@@ -232,3 +232,8 @@ class ServiceUploadApiTests(unittest.TestCase):
         self.assertIn("Correct them in the guided questions", response.text)
         self.assertIn("Vulnerabilities explicitly marked Critical", response.text)
         self.assertIn("/api/demo/cyber-analysis", response.text)
+        self.assertIn("/api/demo/manufacturing-evidence/", response.text)
+        self.assertIn("Equipment questions", response.text)
+        self.assertIn("Supply chain questions", response.text)
+        self.assertIn("Skip / unknown", response.text)
+        self.assertIn("Unknown values stay blank", response.text)
