@@ -11,9 +11,14 @@ from typing import Any
 from src.crediens_ai.config.platform import get_module_config
 from src.crediens_ai.file_uploads import get_upload_policy, validate_service_uploads
 from src.crediens_ai.intake import (
+    analyze_issue_csv,
+    analyze_scada_csv,
+    analyze_supply_chain_csv,
     analyze_transaction_csv,
+    parse_auth_log,
     parse_coverage_report,
     parse_sarif,
+    parse_vulnerability_csv,
 )
 from src.crediens_ai.manufacturing_evidence import analyze_manufacturing_uploads
 from src.crediens_ai.project_scanner import ScanError, scan_uploads
@@ -34,10 +39,16 @@ _MAX_ANALYSIS_SECONDS = 45
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 _FIELD_ALIASES: dict[tuple[str, str], dict[str, set[str]]] = {
     ("BANKING", "CREDIT"): {
-        "income": {"income", "annual_income", "monthly_income", "gross_income"},
-        "loan_amount": {"loan_amount", "requested_loan_amount", "principal"},
+        "income": {
+            "income", "annual_income", "monthly_income", "gross_income",
+            "gross_pay", "net_pay", "salary", "annual_salary", "ytd_gross",
+        },
+        "loan_amount": {"loan_amount", "requested_loan_amount", "principal", "loan_principal"},
         "credit_history": {"credit_history", "credit_score_category", "credit_rating"},
-        "existing_debt": {"existing_debt", "total_debt", "debt_balance", "current_debt"},
+        "existing_debt": {
+            "existing_debt", "total_debt", "debt_balance", "current_debt",
+            "total_liabilities", "outstanding_balance", "credit_card_debt",
+        },
         "employment_years": {"employment_years", "years_employed", "employment_tenure_years"},
     },
     ("BANKING", "FRAUD"): {
@@ -60,6 +71,15 @@ _FIELD_ALIASES: dict[tuple[str, str], dict[str, set[str]]] = {
         "critical_vulnerabilities": {"critical_vulnerabilities", "critical_vulnerability_count", "critical_vuln_count"},
         "patch_age": {"patch_age", "patch_age_days", "days_since_last_patch"},
         "mfa_coverage": {"mfa_coverage", "mfa_coverage_percent", "mfa_coverage_percentage"},
+    },
+    ("IT", "OPERATIONAL"): {
+        "code_complexity": {"code_complexity", "cyclomatic_complexity", "complexity"},
+        "bug_density": {"bug_density", "defect_density"},
+        "open_issues": {"open_issues", "open_issue_count"},
+        "sprint_velocity": {"sprint_velocity", "velocity_percent"},
+        "technical_debt": {"technical_debt", "technical_debt_level"},
+        "test_coverage": {"test_coverage", "coverage", "test_coverage_percent"},
+        "failed_deployments": {"failed_deployments", "deployment_failures"},
     },
     ("MANUFACTURING", "EQUIPMENT"): {
         "machine_age": {"machine_age", "machine_age_years", "equipment_age", "equipment_age_years", "age_years"},
@@ -426,6 +446,8 @@ def extract_service_documents(
     industry: str,
     risk_type: str,
     uploads: list[tuple[str, bytes]],
+    *,
+    approved_critical_severities: list[str] | None = None,
 ) -> dict[str, Any]:
     industry = industry.upper()
     risk_type = risk_type.upper()
@@ -446,6 +468,7 @@ def extract_service_documents(
     evidence: dict[str, list[dict[str, Any]]] = {feature: [] for feature in features}
     skipped: list[dict[str, str]] = []
     analyzed: list[str] = []
+    pending_confirmations: list[dict[str, Any]] = []
     image_uploads = [
         (PurePosixPath(name.replace("\\", "/")).name, data)
         for name, data in uploads
@@ -474,24 +497,80 @@ def extract_service_documents(
             skipped.extend(project_report.get("files_skipped", []))
         for original_name, data in uploads:
             ext = PurePosixPath(original_name.replace("\\", "/")).suffix.casefold()
-            if ext not in coverage_exts:
-                continue
             fname = PurePosixPath(original_name.replace("\\", "/")).name
-            try:
-                cov = parse_coverage_report(data, fname)
-                if _add_value(
-                    evidence,
-                    industry,
-                    risk_type,
-                    "test_coverage",
-                    cov.test_coverage,
-                    fname,
-                    f"format:{cov.format_detected}",
-                    f"coverage_parser:{cov.format_detected}",
-                ):
+            if ext in coverage_exts:
+                try:
+                    cov = parse_coverage_report(data, fname)
+                    if _add_value(
+                        evidence,
+                        industry,
+                        risk_type,
+                        "test_coverage",
+                        cov.test_coverage,
+                        fname,
+                        f"format:{cov.format_detected}",
+                        f"coverage_parser:{cov.format_detected}",
+                    ):
+                        analyzed.append(fname)
+                except ValueError as err:
+                    skipped.append({"file": fname, "reason": str(err)})
+            elif ext == ".csv" and not evidence["bug_count"]:
+                try:
+                    issue_res = analyze_issue_csv(
+                        data,
+                        fname,
+                        approved_critical_severities=approved_critical_severities,
+                    )
+                    added = False
+                    if issue_res.bug_count is not None:
+                        added = _add_value(
+                            evidence, industry, risk_type, "bug_count",
+                            issue_res.bug_count, fname, f"rows:{issue_res.total_rows}", "issue_csv_analyzer",
+                        ) or added
+                    if issue_res.pending_tasks is not None:
+                        added = _add_value(
+                            evidence, industry, risk_type, "pending_tasks",
+                            issue_res.pending_tasks, fname, f"rows:{issue_res.total_rows}", "issue_csv_analyzer",
+                        ) or added
+                    if issue_res.critical_bugs is not None:
+                        added = _add_value(
+                            evidence, industry, risk_type, "critical_bugs",
+                            issue_res.critical_bugs, fname,
+                            f"severities:{','.join(issue_res.approved_severities)}",
+                            "issue_csv_analyzer",
+                        ) or added
+                    elif issue_res.requires_severity_mapping:
+                        pending_confirmations.append({
+                            "type": "severity_mapping",
+                            "field": "critical_bugs",
+                            "file": fname,
+                            "available_severities": issue_res.available_severities,
+                            "severity_counts": issue_res.severity_counts,
+                        })
+                    if added:
+                        analyzed.append(fname)
+                except ValueError:
+                    pass
+    elif service_key == ("IT", "OPERATIONAL"):
+        coverage_exts = {".xml", ".lcov", ".info"}
+        for original_name, data in uploads:
+            ext = PurePosixPath(original_name.replace("\\", "/")).suffix.casefold()
+            fname = PurePosixPath(original_name.replace("\\", "/")).name
+            if ext in coverage_exts:
+                try:
+                    cov = parse_coverage_report(data, fname)
+                    if _add_value(
+                        evidence, industry, risk_type, "test_coverage",
+                        cov.test_coverage, fname, f"format:{cov.format_detected}",
+                        f"coverage_parser:{cov.format_detected}",
+                    ):
+                        analyzed.append(fname)
+                except ValueError as err:
+                    skipped.append({"file": fname, "reason": str(err)})
+            elif ext == ".csv":
+                rows, reason = _read_csv(data)
+                if not reason and _extract_rows(industry, risk_type, fname, rows, evidence):
                     analyzed.append(fname)
-            except ValueError as err:
-                skipped.append({"file": fname, "reason": str(err)})
     elif service_key == ("IT", "CYBER"):
         cyber_uploads = [
             item for item in uploads
@@ -508,40 +587,79 @@ def extract_service_documents(
             skipped.extend(cyber_report.get("files_skipped", []))
         for original_name, data in uploads:
             ext = PurePosixPath(original_name.replace("\\", "/")).suffix.casefold()
-            if ext != ".sarif":
-                continue
             fname = PurePosixPath(original_name.replace("\\", "/")).name
-            try:
-                sarif_res = parse_sarif(data, fname)
-                found_any = _add_value(
-                    evidence,
-                    industry,
-                    risk_type,
-                    "vulnerabilities",
-                    sarif_res.vulnerabilities,
-                    fname,
-                    f"runs:{sarif_res.runs_processed}",
-                    "sarif_2_1_parser",
-                )
-                found_crit = _add_value(
-                    evidence,
-                    industry,
-                    risk_type,
-                    "critical_vulnerabilities",
-                    sarif_res.critical_vulnerabilities,
-                    fname,
-                    f"runs:{sarif_res.runs_processed}",
-                    "sarif_2_1_parser",
-                )
-                if found_any or found_crit:
-                    analyzed.append(fname)
-            except ValueError as err:
-                skipped.append({"file": fname, "reason": str(err)})
+            if ext == ".sarif":
+                try:
+                    sarif_res = parse_sarif(data, fname)
+                    found_any = _add_value(
+                        evidence, industry, risk_type, "vulnerabilities",
+                        sarif_res.vulnerabilities, fname, f"runs:{sarif_res.runs_processed}", "sarif_2_1_parser",
+                    )
+                    found_crit = _add_value(
+                        evidence, industry, risk_type, "critical_vulnerabilities",
+                        sarif_res.critical_vulnerabilities, fname, f"runs:{sarif_res.runs_processed}", "sarif_2_1_parser",
+                    )
+                    if found_any or found_crit:
+                        analyzed.append(fname)
+                except ValueError as err:
+                    skipped.append({"file": fname, "reason": str(err)})
+            elif ext == ".csv" and not evidence["vulnerabilities"]:
+                try:
+                    v_res = parse_vulnerability_csv(data, fname)
+                    a1 = _add_value(evidence, industry, risk_type, "vulnerabilities", v_res.vulnerabilities, fname, f"rows:{v_res.total_rows}", "vuln_csv_parser")
+                    a2 = _add_value(evidence, industry, risk_type, "critical_vulnerabilities", v_res.critical_vulnerabilities, fname, f"rows:{v_res.total_rows}", "vuln_csv_parser")
+                    if a1 or a2:
+                        analyzed.append(fname)
+                except ValueError:
+                    pass
+            if ext in {".log", ".txt", ".csv"} and not evidence["failed_logins"]:
+                try:
+                    auth_res = parse_auth_log(data, fname)
+                    if auth_res.failed_logins > 0 and _add_value(
+                        evidence, industry, risk_type, "failed_logins",
+                        auth_res.failed_logins, fname, f"lines:{auth_res.lines_scanned}", "auth_log_parser",
+                    ):
+                        analyzed.append(fname)
+                except ValueError:
+                    pass
     elif industry == "MANUFACTURING":
         manufacturing_report = analyze_manufacturing_uploads(risk_type, uploads)
         _scan_result_to_evidence(industry, risk_type, manufacturing_report, evidence)
         analyzed.extend(manufacturing_report.get("files_analyzed", []))
         skipped.extend(manufacturing_report.get("files_skipped", []))
+        for original_name, data in uploads:
+            ext = PurePosixPath(original_name.replace("\\", "/")).suffix.casefold()
+            fname = PurePosixPath(original_name.replace("\\", "/")).name
+            if ext != ".csv":
+                continue
+            if risk_type == "EQUIPMENT" and (not evidence["vibration"] or not evidence["temperature"]):
+                try:
+                    scada = analyze_scada_csv(data, fname)
+                    added = False
+                    if scada.vibration is not None and not evidence["vibration"]:
+                        added = _add_value(evidence, industry, risk_type, "vibration", scada.vibration, fname, f"rows:{scada.rows_processed}", "scada_time_series_aggregator") or added
+                    if scada.temperature is not None and not evidence["temperature"]:
+                        added = _add_value(evidence, industry, risk_type, "temperature", scada.temperature, fname, f"rows:{scada.rows_processed}", "scada_time_series_aggregator") or added
+                    if added:
+                        analyzed.append(fname)
+                except ValueError:
+                    pass
+            elif risk_type == "SUPPLY_CHAIN" and not all(evidence[k] for k in ("supplier_reliability", "delivery_delay", "inventory_level", "supplier_concentration")):
+                try:
+                    sc = analyze_supply_chain_csv(data, fname)
+                    added = False
+                    for k, val in (
+                        ("supplier_reliability", sc.supplier_reliability),
+                        ("delivery_delay", sc.delivery_delay),
+                        ("inventory_level", sc.inventory_level),
+                        ("supplier_concentration", sc.supplier_concentration),
+                    ):
+                        if val is not None and not evidence[k]:
+                            added = _add_value(evidence, industry, risk_type, k, val, fname, f"rows:{sc.rows_processed}", "supply_chain_csv_aggregator") or added
+                    if added:
+                        analyzed.append(fname)
+                except ValueError:
+                    pass
 
     if industry == "BANKING":
         supported = set(policy["allowed_extensions"]) | ({".log"} if risk_type == "FRAUD" else set())
@@ -708,6 +826,7 @@ def extract_service_documents(
         "files_skipped": skipped,
         "metrics": result_metrics,
         "missing_information": missing,
+        "pending_confirmations": pending_confirmations,
         "human_review_required": True,
         "automatic_assessment": False,
         "ocr": {

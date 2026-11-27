@@ -660,6 +660,7 @@ async def intake_extract(
     industry: str,
     risk_type: str,
     files: list[UploadFile] = File(...),
+    approved_critical_severities: str | None = Query(default=None),
 ) -> Dict[str, Any]:
     try:
         policy = get_upload_policy(industry, risk_type)
@@ -669,7 +670,17 @@ async def intake_extract(
             policy["max_file_bytes"],
             policy["max_total_bytes"],
         )
-        extraction = extract_service_documents(industry, risk_type, uploads)
+        sev_list = (
+            [s.strip() for s in approved_critical_severities.split(",") if s.strip()]
+            if approved_critical_severities
+            else None
+        )
+        extraction = extract_service_documents(
+            industry,
+            risk_type,
+            uploads,
+            approved_critical_severities=sev_list,
+        )
         review = IntakeSession().evaluate(
             industry,
             risk_type,

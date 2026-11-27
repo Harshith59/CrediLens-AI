@@ -470,6 +470,12 @@
             <input id="si-files" type="file" multiple>
             <button id="si-extract-btn" class="secondary" type="button" style="margin-left:8px;">Extract from files</button>
             <p id="si-extract-status" class="notice" role="status"></p>
+            <div id="si-severity-mapping-box" class="section" hidden style="margin-top:8px;">
+              <strong>Confirm Critical Bug Severity Mapping</strong>
+              <p class="notice">Select which severity/priority labels from your issue CSV should count as <code>critical_bugs</code>, then re-run extraction.</p>
+              <div id="si-severity-options" style="display:flex; gap:12px; flex-wrap:wrap; margin:6px 0;"></div>
+              <button id="si-apply-severity-btn" class="secondary" type="button">Apply severity mapping</button>
+            </div>
           </div>
           <div id="si-questions-box" class="section" style="margin-top:10px;">
             <h4>2. Guided Questions</h4>
@@ -2978,7 +2984,7 @@
       siRiskType.addEventListener("change", loadSmartIntakeFields);
       siMode.addEventListener("change", updateModeVisibility);
 
-      siExtractBtn.addEventListener("click", async () => {
+      async function extractSmartIntakeFiles(approvedSeverities = null) {
         const filesInput = document.getElementById("si-files");
         if (!filesInput.files || !filesInput.files.length) {
           siExtractStatus.textContent = "Please choose one or more files first.";
@@ -2987,9 +2993,12 @@
         const fd = new FormData();
         Array.from(filesInput.files).forEach((f) => fd.append("files", f));
         siExtractStatus.textContent = "Extracting evidence...";
+        const qs = approvedSeverities && approvedSeverities.length
+          ? `?approved_critical_severities=${encodeURIComponent(approvedSeverities.join(","))}`
+          : "";
         try {
           const res = await fetch(
-            `/api/intake/extract/${encodeURIComponent(siIndustry.value)}/${encodeURIComponent(siRiskType.value)}`,
+            `/api/intake/extract/${encodeURIComponent(siIndustry.value)}/${encodeURIComponent(siRiskType.value)}${qs}`,
             { method: "POST", body: fd }
           );
           const data = await res.json();
@@ -2997,10 +3006,36 @@
           siExtractedMetrics = data.extraction?.metrics || {};
           const analyzed = (data.extraction?.files_analyzed || []).length;
           siExtractStatus.textContent = `Analyzed ${analyzed} file(s). Click "Review & Validate" to inspect values.`;
+
+          const sevBox = document.getElementById("si-severity-mapping-box");
+          const sevOpts = document.getElementById("si-severity-options");
+          const pending = (data.extraction?.pending_confirmations || []).find((p) => p.type === "severity_mapping");
+          if (pending && Array.isArray(pending.available_severities)) {
+            sevBox.hidden = false;
+            sevOpts.replaceChildren();
+            pending.available_severities.forEach((sev) => {
+              const lbl = document.createElement("label");
+              lbl.style.cssText = "display:inline-flex; align-items:center; gap:4px;";
+              const cb = document.createElement("input");
+              cb.type = "checkbox";
+              cb.value = sev;
+              lbl.appendChild(cb);
+              lbl.appendChild(document.createTextNode(`${sev} (${pending.severity_counts?.[sev] ?? 0})`));
+              sevOpts.appendChild(lbl);
+            });
+          } else {
+            sevBox.hidden = true;
+          }
           renderReview(data.review);
         } catch (err) {
           siExtractStatus.textContent = err.message || "Extraction error.";
         }
+      }
+
+      siExtractBtn.addEventListener("click", () => extractSmartIntakeFiles());
+      document.getElementById("si-apply-severity-btn").addEventListener("click", () => {
+        const checked = Array.from(document.querySelectorAll("#si-severity-options input:checked")).map((c) => c.value);
+        extractSmartIntakeFiles(checked);
       });
 
       async function runReview() {

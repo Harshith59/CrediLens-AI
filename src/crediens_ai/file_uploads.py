@@ -49,6 +49,10 @@ _POLICIES: dict[tuple[str, str], UploadPolicy] = {
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | {".zip", ".sarif"} | _CYBER_LOG_EXTENSIONS),
         "Upload security reports (.sarif, PDF), CSV/Excel vulnerability tables, TXT/LOG events, or a ZIP of relevant logs. Supported images and scanned PDFs are read with local Tesseract OCR when available.",
     ),
+    ("IT", "OPERATIONAL"): UploadPolicy(
+        frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | {".md", ".markdown", ".zip", ".xml", ".lcov", ".info"}),
+        "Upload operational metrics, SonarQube/CI reports, coverage reports (.xml, .lcov, .info), or issue CSVs.",
+    ),
     ("MANUFACTURING", "EQUIPMENT"): UploadPolicy(
         frozenset(_DOCUMENT_EXTENSIONS | _IMAGE_EXTENSIONS | _EQUIPMENT_LOG_EXTENSIONS),
         "Upload maintenance records, inspection reports, equipment history, CSV/Excel records, machine logs, or inspection images. Supported images and scanned PDFs are read with local Tesseract OCR when available.",

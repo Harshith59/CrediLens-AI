@@ -20,6 +20,7 @@ class TestIntakeRegistry(unittest.TestCase):
             ("BANKING", "FRAUD"),
             ("IT", "PROJECT"),
             ("IT", "CYBER"),
+            ("IT", "OPERATIONAL"),
             ("MANUFACTURING", "EQUIPMENT"),
             ("MANUFACTURING", "SUPPLY_CHAIN"),
         }

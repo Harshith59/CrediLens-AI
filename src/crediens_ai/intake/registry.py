@@ -564,6 +564,93 @@ INTAKE_REGISTRY: Dict[Tuple[str, str], List[FieldIntakeConfig]] = {
             ),
         ),
     ],
+    # -----------------------------------------------------------------------
+    # 7. IT / OPERATIONAL
+    # -----------------------------------------------------------------------
+    ("IT", "OPERATIONAL"): [
+        FieldIntakeConfig(
+            model_field="code_complexity",
+            accessibility=FieldAccessibility.TECHNICAL_EVIDENCE_ONLY,
+            label="Code Complexity",
+            input_type=InputType.READONLY,
+            blocker_message=(
+                "Code complexity must come from a static analysis report "
+                "(SonarQube, Radon, or CodeClimate export)."
+            ),
+            doc_sources=["SonarQube report", "Static analysis CSV/PDF"],
+            partial_ok=True,
+        ),
+        FieldIntakeConfig(
+            model_field="bug_density",
+            accessibility=FieldAccessibility.TECHNICAL_EVIDENCE_ONLY,
+            label="Bug Density",
+            input_type=InputType.READONLY,
+            blocker_message=(
+                "Bug density must come from QA/static-analysis metrics and cannot be guessed."
+            ),
+            doc_sources=["SonarQube report", "QA metrics CSV"],
+            partial_ok=True,
+        ),
+        FieldIntakeConfig(
+            model_field="open_issues",
+            accessibility=FieldAccessibility.USER_EASY,
+            label="Open Issues",
+            input_type=InputType.NUMBER,
+            question="How many open issues are currently tracked in your repository or board?",
+            unit="issues",
+            min_val=0,
+            max_val=100_000,
+            step=1,
+            doc_sources=["Jira / GitHub Issues CSV"],
+        ),
+        FieldIntakeConfig(
+            model_field="sprint_velocity",
+            accessibility=FieldAccessibility.USER_EASY,
+            label="Sprint Velocity (%)",
+            input_type=InputType.SLIDER,
+            question="What percentage of planned sprint points are typically completed on time?",
+            unit="%",
+            min_val=0.0,
+            max_val=100.0,
+            step=1.0,
+            doc_sources=["Jira / Linear sprint report"],
+        ),
+        FieldIntakeConfig(
+            model_field="technical_debt",
+            accessibility=FieldAccessibility.QUESTION_DERIVABLE,
+            label="Technical Debt",
+            input_type=InputType.RADIO,
+            question="How would you rate your system's current technical debt?",
+            options=["Low", "Medium", "High", "Critical"],
+            doc_sources=["SonarQube report"],
+        ),
+        FieldIntakeConfig(
+            model_field="test_coverage",
+            accessibility=FieldAccessibility.TECHNICAL_EVIDENCE_ONLY,
+            label="Test Coverage",
+            input_type=InputType.READONLY,
+            blocker_message=(
+                "Test coverage must be extracted from a coverage report (.xml, .lcov, .info) "
+                "and cannot be inferred from source code alone."
+            ),
+            unit="%",
+            min_val=0.0,
+            max_val=100.0,
+            doc_sources=["coverage.xml", "lcov.info"],
+            partial_ok=True,
+        ),
+        FieldIntakeConfig(
+            model_field="failed_deployments",
+            accessibility=FieldAccessibility.TECHNICAL_EVIDENCE_ONLY,
+            label="Failed Deployments",
+            input_type=InputType.READONLY,
+            blocker_message=(
+                "Failed deployment counts must come from CI/CD pipeline logs or release reports."
+            ),
+            doc_sources=["CI/CD deployment log", "Release report CSV"],
+            partial_ok=True,
+        ),
+    ],
 }
 
 
