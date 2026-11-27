@@ -188,6 +188,23 @@
             <div><label for="risk-type">Risk type</label><select id="risk-type" required></select></div>
           </div>
           <div id="feature-fields" class="fields"></div>
+          <section id="service-upload-section" class="section" hidden>
+            <h3>Attach supporting files (optional)</h3>
+            <p id="service-upload-guidance" class="notice"></p>
+            <p class="notice">Files are validated for this service only. They are not extracted, analyzed, or used to fill assessment inputs, and are not saved after validation.</p>
+            <label class="upload-dropzone" id="service-upload-dropzone" for="service-upload-files">
+              <span>
+                <strong>Drop files here or choose files</strong>
+                <p id="service-upload-formats"></p>
+              </span>
+              <input id="service-upload-files" type="file" multiple hidden>
+            </label>
+            <ul id="service-upload-file-list" class="upload-list" aria-live="polite"></ul>
+            <div class="actions">
+              <button id="service-upload-submit" class="secondary" type="button" disabled>Validate files</button>
+            </div>
+            <p id="service-upload-status" class="notice" role="status" aria-live="polite"></p>
+          </section>
           <p id="sample-label" class="sample-note">Loading synthetic sample inputs…</p>
           <div class="actions">
             <button id="load-sample" class="secondary" type="button">Load sample case</button>
@@ -261,6 +278,8 @@
     const industrySelect = document.getElementById("industry");
     const riskSelect = document.getElementById("risk-type");
     let modules = {};
+    let uploadPolicies = {};
+    let activeUploadService = "";
     let currentAssessment = null;
     let workspaceApiKey = "";
     let projectScanReport = null;
@@ -268,7 +287,9 @@
 
     async function api(path, options = {}) {
       const headers = { ...(options.headers || {}) };
-      if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
       let response;
       try {
         response = await fetch(path, {
@@ -396,11 +417,15 @@
     async function loadCatalog() {
       const target = document.getElementById("module-catalog");
       try {
-        const [catalog, demoCatalog] = await Promise.all([
+        const [catalog, demoCatalog, policyResponse] = await Promise.all([
           api("/api/catalog"),
-          api("/api/demo/modules")
+          api("/api/demo/modules"),
+          api("/api/upload-policies")
         ]);
         modules = demoCatalog.modules;
+        uploadPolicies = Object.fromEntries(
+          policyResponse.services.map((policy) => [`${policy.industry}/${policy.risk_type}`, policy])
+        );
         renderSummaryCards([
           ["Supported industries", catalog.industries.length],
           ["Risk modules", catalog.module_count],
@@ -469,6 +494,7 @@
       renderRiskTypes();
       riskSelect.value = riskType;
       renderFeatureFields();
+      renderServiceUpload();
       fillSampleCase();
       document.querySelector('.tab[data-panel="assessment"]').click();
     }
@@ -482,6 +508,109 @@
         riskSelect.appendChild(option);
       });
       renderFeatureFields();
+      renderServiceUpload();
+    }
+
+    function renderServiceUpload() {
+      const section = document.getElementById("service-upload-section");
+      const key = `${industrySelect.value}/${riskSelect.value}`;
+      const policy = uploadPolicies[key];
+      section.hidden = !policy;
+      if (!policy) {
+        activeUploadService = "";
+        return;
+      }
+      if (activeUploadService !== key) {
+        document.getElementById("service-upload-files").value = "";
+        document.getElementById("service-upload-file-list").replaceChildren();
+        setText(document.getElementById("service-upload-status"), "");
+        document.getElementById("service-upload-status").className = "notice";
+        document.getElementById("service-upload-submit").disabled = true;
+        activeUploadService = key;
+      }
+      const extensions = policy.allowed_extensions;
+      document.getElementById("service-upload-files").accept = extensions.join(",");
+      setText(
+        document.getElementById("service-upload-formats"),
+        `Allowed: ${extensions.join(", ")} · Up to ${policy.max_files} files · ${Math.floor(policy.max_file_bytes / 1048576)} MiB each · ${Math.floor(policy.max_total_bytes / 1048576)} MiB combined`
+      );
+      setText(document.getElementById("service-upload-guidance"), policy.guidance);
+    }
+
+    function validateServiceUploadSelection(files, policy) {
+      if (files.length > policy.max_files) return `Choose no more than ${policy.max_files} files.`;
+      let totalBytes = 0;
+      for (const file of files) {
+        const extension = `.${file.name.split(".").pop().toLowerCase()}`;
+        if (!policy.allowed_extensions.includes(extension)) {
+          return `${file.name}: this format is not supported for ${policy.industry} / ${policy.risk_type}.`;
+        }
+        if (file.size === 0) return `${file.name}: empty files are not supported.`;
+        if (file.size > policy.max_file_bytes) return `${file.name}: file exceeds the per-file size limit.`;
+        totalBytes += file.size;
+      }
+      if (totalBytes > policy.max_total_bytes) return "Combined uploads exceed the size limit.";
+      return "";
+    }
+
+    function renderSelectedServiceFiles() {
+      const files = Array.from(document.getElementById("service-upload-files").files);
+      const list = document.getElementById("service-upload-file-list");
+      const status = document.getElementById("service-upload-status");
+      const button = document.getElementById("service-upload-submit");
+      const policy = uploadPolicies[activeUploadService];
+      const error = policy ? validateServiceUploadSelection(files, policy) : "Select a supported risk service first.";
+      list.replaceChildren();
+      files.forEach((file) => {
+        const item = document.createElement("li");
+        setText(item, `${file.name} · ${(file.size / 1024).toFixed(1)} KiB · ${error ? "not accepted" : "awaiting validation"}`);
+        list.appendChild(item);
+      });
+      status.className = error ? "error" : "notice";
+      setText(status, error || (files.length ? "Selected files are ready for content validation." : ""));
+      button.disabled = Boolean(error) || files.length === 0;
+    }
+
+    async function submitServiceUploads() {
+      const files = Array.from(document.getElementById("service-upload-files").files);
+      const policy = uploadPolicies[activeUploadService];
+      const status = document.getElementById("service-upload-status");
+      const button = document.getElementById("service-upload-submit");
+      const error = policy ? validateServiceUploadSelection(files, policy) : "Select a supported risk service first.";
+      if (error || files.length === 0) {
+        status.className = "error";
+        setText(status, error || "Choose at least one file.");
+        return;
+      }
+      const body = new FormData();
+      files.forEach((file) => body.append("files", file, file.name));
+      button.disabled = true;
+      status.className = "notice";
+      setText(status, "Validating file names, content signatures, sizes, and any archive metadata…");
+      try {
+        const result = await api(`/api/demo/uploads/${encodeURIComponent(policy.industry)}/${encodeURIComponent(policy.risk_type)}`, {
+          method: "POST",
+          body,
+          signal: AbortSignal.timeout(90000)
+        });
+        const list = document.getElementById("service-upload-file-list");
+        list.replaceChildren();
+        result.files.forEach((file) => {
+          const item = document.createElement("li");
+          setText(item, `${file.filename} · ${(file.size_bytes / 1024).toFixed(1)} KiB · ${file.status.replaceAll("_", " ")} · ${file.detected_type}`);
+          list.appendChild(item);
+        });
+        status.className = "success";
+        setText(status, result.message);
+      } catch (uploadError) {
+        status.className = "error";
+        setText(status, uploadError.message || String(uploadError));
+        Array.from(document.getElementById("service-upload-file-list").children).forEach((item) => {
+          item.textContent = item.textContent.replace("awaiting validation", "validation failed");
+        });
+      } finally {
+        button.disabled = false;
+      }
     }
 
     function renderFeatureFields() {
@@ -1402,13 +1531,32 @@
       });
     });
     industrySelect.addEventListener("change", renderRiskTypes);
-    riskSelect.addEventListener("change", renderFeatureFields);
+    riskSelect.addEventListener("change", () => {
+      renderFeatureFields();
+      renderServiceUpload();
+    });
     document.getElementById("refresh-audits").addEventListener("click", () => loadAuditTable().catch(showWorkspaceError));
     document.getElementById("assessment-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       await runAssessment(false);
     });
     document.getElementById("project-scan-form").addEventListener("submit", submitProjectScan);
+    document.getElementById("service-upload-files").addEventListener("change", renderSelectedServiceFiles);
+    document.getElementById("service-upload-submit").addEventListener("click", submitServiceUploads);
+    const serviceUploadDropzone = document.getElementById("service-upload-dropzone");
+    serviceUploadDropzone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      serviceUploadDropzone.classList.add("dragover");
+    });
+    serviceUploadDropzone.addEventListener("dragleave", () => serviceUploadDropzone.classList.remove("dragover"));
+    serviceUploadDropzone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      serviceUploadDropzone.classList.remove("dragover");
+      if (event.dataTransfer?.files) {
+        document.getElementById("service-upload-files").files = event.dataTransfer.files;
+        renderSelectedServiceFiles();
+      }
+    });
     const projectFilesInput = document.getElementById("project-scan-files");
     const uploadDropzone = document.getElementById("project-upload-dropzone");
     projectFilesInput.addEventListener("change", renderSelectedProjectFiles);

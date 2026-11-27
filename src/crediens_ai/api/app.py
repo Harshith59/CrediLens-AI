@@ -14,6 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.crediens_ai.audit.store import AuditStore
 from src.crediens_ai.dashboard.app import DashboardApp
+from src.crediens_ai.file_uploads import (
+    get_upload_policy,
+    list_upload_policies,
+    validate_service_uploads,
+)
 from src.crediens_ai.industry.registry import IndustryRegistry
 from src.crediens_ai.models.artifacts import load_model_artifact
 from src.crediens_ai.project_scanner import ScanError, scan_uploads
@@ -377,10 +382,14 @@ async def limit_demo_request_size(
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
         if payload_size > 16384:
             return JSONResponse(status_code=413, content={"detail": "Demo assessment payload exceeds 16 KB"})
-    elif request.url.path in {"/api/v1/project-scan", "/api/demo/file-analysis"}:
+    elif (
+        request.url.path in {"/api/v1/project-scan", "/api/demo/file-analysis"}
+        or request.url.path.startswith("/api/demo/uploads/")
+    ):
         is_public_demo = request.url.path == "/api/demo/file-analysis"
+        is_service_upload = request.url.path.startswith("/api/demo/uploads/")
         try:
-            if not is_public_demo:
+            if not is_public_demo and not is_service_upload:
                 require_role("analyst")(request.headers.get("X-API-Key"))
         except HTTPException as error:
             return JSONResponse(
@@ -393,17 +402,20 @@ async def limit_demo_request_size(
             return JSONResponse(status_code=411, content={"detail": "Content-Length is required"})
         try:
             payload_size = int(content_length)
-            max_upload_size = (
-                2 * 1024 * 1024
-                if is_public_demo
-                else ScanLimits.from_environment().max_upload_bytes
-            )
+            if payload_size < 0:
+                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
+            if is_public_demo:
+                max_upload_size = 2 * 1024 * 1024
+            elif is_service_upload:
+                max_upload_size = 8 * 1024 * 1024
+            else:
+                max_upload_size = ScanLimits.from_environment().max_upload_bytes
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
         except ScanError:
             return JSONResponse(status_code=503, content={"detail": "Project scanner limits are not configured correctly"})
         if payload_size > max_upload_size + 256 * 1024:
-            return JSONResponse(status_code=413, content={"detail": "Project scan request exceeds the configured upload limit"})
+            return JSONResponse(status_code=413, content={"detail": "Upload request exceeds the configured limit"})
     return await call_next(request)
 
 
@@ -453,6 +465,67 @@ def demo_modules() -> Dict[str, Any]:
                 "sample": DEMO_SAMPLE_CASES[industry][risk_type],
             }
     return {"modules": modules, "sample_data_label": "Synthetic demonstration inputs"}
+
+
+@app.get("/api/upload-policies")
+def upload_policies() -> Dict[str, Any]:
+    return {"services": list_upload_policies()}
+
+
+@app.get("/api/upload-policy/{industry}/{risk_type}")
+def upload_policy(industry: str, risk_type: str) -> Dict[str, Any]:
+    try:
+        return get_upload_policy(industry, risk_type)
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+async def _read_service_uploads(
+    files: list[UploadFile],
+    max_files: int,
+    max_file_bytes: int,
+    max_total_bytes: int,
+) -> list[tuple[str, bytes]]:
+    if not files:
+        raise ScanError("Upload at least one file.")
+    if len(files) > max_files:
+        raise ScanError(f"Upload no more than {max_files} files.", 413)
+
+    uploads: list[tuple[str, bytes]] = []
+    total_size = 0
+    for upload in files:
+        content = bytearray()
+        while chunk := await upload.read(64 * 1024):
+            total_size += len(chunk)
+            if len(content) + len(chunk) > max_file_bytes:
+                raise ScanError("An uploaded file exceeds the 4 MiB per-file limit.", 413)
+            if total_size > max_total_bytes:
+                raise ScanError("Combined uploads exceed the 8 MiB limit.", 413)
+            content.extend(chunk)
+        uploads.append((upload.filename or "", bytes(content)))
+    return uploads
+
+
+@app.post("/api/demo/uploads/{industry}/{risk_type}")
+async def validate_uploads(
+    industry: str,
+    risk_type: str,
+    files: list[UploadFile] = File(...),
+) -> Dict[str, Any]:
+    try:
+        policy = get_upload_policy(industry, risk_type)
+        uploads = await _read_service_uploads(
+            files,
+            policy["max_files"],
+            policy["max_file_bytes"],
+            policy["max_total_bytes"],
+        )
+        return validate_service_uploads(industry, risk_type, uploads)
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
 
 
 @app.post("/api/demo/assessments")

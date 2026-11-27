@@ -86,6 +86,12 @@ Scanner finding severity is intentionally conservative: `LOW` is an explicit unf
 
 API endpoints: `POST /api/demo/file-analysis` (multipart field name `files`, public-demo limits above) and `POST /api/v1/project-scan` (multipart field name `files`, analyst API key required in `X-API-Key`, staff-configured limits above). The dashboard downloads JSON containing scan evidence and, after review, the consistent IT / PROJECT assessment result. No scanner PDF report exists. The public route is bounded but has no distributed rate limiter; apply gateway/edge rate limiting before relying on it for sustained public traffic. Protected audit, reviewer, and configuration routes remain authenticated.
 
+### Service file intake
+
+The assessment form has a reusable drag-and-drop/browse upload control for CREDIT, FRAUD, PROJECT, CYBER, EQUIPMENT, and SUPPLY_CHAIN. The allowed extensions are service-specific and are returned by `GET /api/upload-policies`: credit accepts PDF/CSV/XLSX/XLS/DOCX/TXT and supported images; fraud accepts those document and spreadsheet types plus ZIP log bundles (not images); IT project accepts those types, images, Markdown, and ZIP project bundles; cyber accepts those document and spreadsheet types, images, and ZIP log bundles; equipment and supply chain accept PDF/CSV/XLSX/XLS/DOCX/TXT and supported images. Supported images are JPEG, PNG, GIF, BMP, TIFF, and WebP; SVG is not accepted.
+
+The service upload endpoint is `POST /api/demo/uploads/{industry}/{risk_type}` with multipart field `files`. Current limits are 8 files, 4 MiB per file, and 8 MiB combined. The server validates allowed extensions against content signatures/structure, enforces size limits, and checks ZIP directory metadata for unsafe paths, symlinks, encryption, oversized expansion, excessive compression ratios, and entry-count limits. Archive entries are never extracted to disk. Files are held only while validating and are closed after the response. The endpoint returns file names, byte sizes, detected media types, and `VALIDATED_NOT_ANALYZED`; it does not persist, semantically extract, assess, or feed files into the scoring engine. Users must still enter assessment values manually. Do not upload secrets or sensitive personal information. These public endpoints have no distributed rate limiter; use gateway/edge limits before sustained public traffic.
+
 Example PowerShell request (use a configured analyst key in your local environment; do not paste it into source or reports):
 
 ```powershell
@@ -159,6 +165,9 @@ The service provides:
 - `GET /dashboard`
 - `GET /api/catalog` (public supported-industry and risk-module names)
 - `GET /api/demo/modules` (public field schemas and synthetic sample values)
+- `GET /api/upload-policies` (public per-service file intake formats and limits)
+- `GET /api/upload-policy/{industry}/{risk_type}` (public file intake policy for one service)
+- `POST /api/demo/uploads/{industry}/{risk_type}` (public bounded file validation only; no extraction or persistence)
 - `POST /api/demo/assessments` (public real assessment engine; does not persist to private audit history)
 - `POST /api/demo/file-analysis` (public-demo, strictly bounded, non-executing project-file inspection; no persistence)
 - `POST /api/demo/project-assessments` (public unpersisted IT / PROJECT assessment with user-uploaded evidence disclaimer)
