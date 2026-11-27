@@ -1,6 +1,6 @@
 # Evaluation: IT / PROJECT Synthetic Model Comparison
 
-**Reviewed:** 2026-11-27  
+**Reviewed:** 2026-11-27
 **Scope:** Review of the saved experiment only. No training was run and no production model, inference code, or artifact was changed.
 
 ## Summary
