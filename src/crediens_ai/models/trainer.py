@@ -5,7 +5,6 @@ from typing import Any, Dict, List
 
 import numpy as np
 import pandas as pd
-from lightgbm import LGBMClassifier
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
@@ -23,9 +22,6 @@ from sklearn.metrics import (
 from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
-from xgboost import XGBClassifier
-
-
 class WeightedLateFusionModel:
     """Average fitted binary classifiers with validation-selected weights."""
 
@@ -59,6 +55,7 @@ class RiskModelTrainer:
 
     def __init__(self, target_column: str = "target") -> None:
         self.target_column = target_column
+        self.backend_status: Dict[str, Dict[str, str]] = {}
 
     def _make_preprocessor(self, X: pd.DataFrame) -> ColumnTransformer:
         numeric_features = X.select_dtypes(include=["number"]).columns.tolist()
@@ -81,18 +78,47 @@ class RiskModelTrainer:
             )
         return ColumnTransformer(transformers=transformers, remainder="drop")
 
-    @staticmethod
-    def _base_estimators() -> Dict[str, Any]:
-        return {
-            "lightgbm": LGBMClassifier(
+    def _base_estimators(self) -> Dict[str, Any]:
+        estimators: Dict[str, Any] = {
+            "random_forest": RandomForestClassifier(
+                n_estimators=250,
+                min_samples_leaf=2,
+                max_depth=8,
+                random_state=42,
+                n_jobs=1,
+            )
+        }
+        self.backend_status["random_forest"] = {
+            "status": "available",
+            "detail": "scikit-learn",
+        }
+
+        try:
+            from lightgbm import LGBMClassifier
+
+            estimators["lightgbm"] = LGBMClassifier(
                 n_estimators=180,
                 learning_rate=0.05,
                 num_leaves=15,
                 random_state=42,
                 verbosity=-1,
                 n_jobs=1,
-            ),
-            "xgboost": XGBClassifier(
+            )
+            self.backend_status["lightgbm"] = {
+                "status": "available",
+                "detail": "LightGBM training backend",
+            }
+        except (ImportError, OSError) as error:
+            self.backend_status["lightgbm"] = {
+                "status": "unavailable",
+                "detail": f"LightGBM training backend: {type(error).__name__}: {str(error)[:300]}",
+                "import": "from lightgbm import LGBMClassifier",
+            }
+
+        try:
+            from xgboost import XGBClassifier
+
+            estimators["xgboost"] = XGBClassifier(
                 n_estimators=180,
                 max_depth=4,
                 learning_rate=0.05,
@@ -103,15 +129,19 @@ class RiskModelTrainer:
                 random_state=42,
                 n_jobs=1,
                 tree_method="hist",
-            ),
-            "random_forest": RandomForestClassifier(
-                n_estimators=250,
-                min_samples_leaf=2,
-                max_depth=8,
-                random_state=42,
-                n_jobs=1,
-            ),
-        }
+            )
+            self.backend_status["xgboost"] = {
+                "status": "available",
+                "detail": "XGBoost training backend",
+            }
+        except (ImportError, OSError) as error:
+            self.backend_status["xgboost"] = {
+                "status": "unavailable",
+                "detail": f"XGBoost training backend: {type(error).__name__}: {str(error)[:300]}",
+                "import": "from xgboost import XGBClassifier",
+            }
+
+        return estimators
 
     @staticmethod
     def _positive_probability(model: Any, X: pd.DataFrame) -> np.ndarray:
@@ -137,14 +167,22 @@ class RiskModelTrainer:
         out_of_fold_probabilities: Dict[str, np.ndarray],
     ) -> Dict[str, float]:
         model_names = list(out_of_fold_probabilities)
+        if not model_names:
+            raise RuntimeError("No training backends are available")
         best_score = -1.0
         best_weights: tuple[float, ...] | None = None
         grid = [step / 10 for step in range(11)]
-        for first, second in product(grid, repeat=2):
-            third = round(1.0 - first - second, 10)
-            if third < 0:
+        for parts in product(grid, repeat=max(0, len(model_names) - 1)):
+            if len(model_names) == 1:
+                weights = (1.0,)
+            else:
+                used = sum(parts)
+                last = round(1.0 - used, 10)
+                if last < 0:
+                    continue
+                weights = tuple(parts) + (last,)
+            if any(weight < 0 or weight > 1 for weight in weights):
                 continue
-            weights = (first, second, third)
             combined = sum(
                 weight * out_of_fold_probabilities[name]
                 for name, weight in zip(model_names, weights)
@@ -190,6 +228,8 @@ class RiskModelTrainer:
 
         preprocessor = self._make_preprocessor(X_train)
         base_estimators = self._base_estimators()
+        if not base_estimators:
+            raise RuntimeError("No model training backends are available")
         fitted_models: Dict[str, Any] = {}
         out_of_fold_probabilities: Dict[str, np.ndarray] = {}
         for name, estimator in base_estimators.items():
@@ -239,6 +279,10 @@ class RiskModelTrainer:
             "feature_columns": feature_columns,
             "n_train": len(X_train),
             "n_test": len(X_test),
+            "backend_status": {
+                name: status.copy()
+                for name, status in sorted(self.backend_status.items())
+            },
         }
 
     def predict(self, model: Any, row: Dict[str, Any]) -> float:

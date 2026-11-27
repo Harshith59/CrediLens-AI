@@ -19,10 +19,15 @@ class TrainingPipelineTests(unittest.TestCase):
         self.assertIn("accuracy", result["metrics"])
         self.assertGreater(result["metrics"]["accuracy"], 0.7)
         self.assertIn("model", result)
-        self.assertEqual(
-            set(result["model_metrics"]),
-            {"lightgbm", "xgboost", "random_forest"},
-        )
+        trained_backends = set(result["model_metrics"])
+        self.assertIn("random_forest", trained_backends)
+        self.assertEqual(trained_backends, set(result["fusion_weights"]))
+        available_backends = {
+            name
+            for name, status in result["backend_status"].items()
+            if status["status"] == "available"
+        }
+        self.assertEqual(trained_backends, available_backends)
         self.assertAlmostEqual(sum(result["fusion_weights"].values()), 1.0)
         self.assertTrue(all(weight >= 0 for weight in result["fusion_weights"].values()))
         self.assertEqual(result["cross_validation"]["folds"], 5)
