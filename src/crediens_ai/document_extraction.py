@@ -10,6 +10,11 @@ from typing import Any
 
 from src.crediens_ai.config.platform import get_module_config
 from src.crediens_ai.file_uploads import get_upload_policy, validate_service_uploads
+from src.crediens_ai.intake import (
+    analyze_transaction_csv,
+    parse_coverage_report,
+    parse_sarif,
+)
 from src.crediens_ai.manufacturing_evidence import analyze_manufacturing_uploads
 from src.crediens_ai.project_scanner import ScanError, scan_uploads
 from src.crediens_ai.project_scanner.cyber import scan_cyber_uploads
@@ -450,9 +455,10 @@ def extract_service_documents(
     ocr_unavailable = False
 
     if service_key == ("IT", "PROJECT"):
+        coverage_exts = {".xml", ".lcov", ".info"}
         project_uploads = [
             item for item in uploads
-            if PurePosixPath(item[0]).suffix.casefold() not in _IMAGE_EXTENSIONS
+            if PurePosixPath(item[0]).suffix.casefold() not in (_IMAGE_EXTENSIONS | coverage_exts)
         ]
         if project_uploads:
             project_report = scan_uploads(project_uploads, ScanLimits(
@@ -466,10 +472,30 @@ def extract_service_documents(
             _scan_result_to_evidence(industry, risk_type, project_report, evidence)
             analyzed.extend(project_report.get("files_analyzed", []))
             skipped.extend(project_report.get("files_skipped", []))
+        for original_name, data in uploads:
+            ext = PurePosixPath(original_name.replace("\\", "/")).suffix.casefold()
+            if ext not in coverage_exts:
+                continue
+            fname = PurePosixPath(original_name.replace("\\", "/")).name
+            try:
+                cov = parse_coverage_report(data, fname)
+                if _add_value(
+                    evidence,
+                    industry,
+                    risk_type,
+                    "test_coverage",
+                    cov.test_coverage,
+                    fname,
+                    f"format:{cov.format_detected}",
+                    f"coverage_parser:{cov.format_detected}",
+                ):
+                    analyzed.append(fname)
+            except ValueError as err:
+                skipped.append({"file": fname, "reason": str(err)})
     elif service_key == ("IT", "CYBER"):
         cyber_uploads = [
             item for item in uploads
-            if PurePosixPath(item[0]).suffix.casefold() not in _IMAGE_EXTENSIONS
+            if PurePosixPath(item[0]).suffix.casefold() not in (_IMAGE_EXTENSIONS | {".sarif"})
         ]
         if cyber_uploads:
             cyber_report = scan_cyber_uploads(cyber_uploads, ScanLimits(
@@ -480,6 +506,37 @@ def extract_service_documents(
             _scan_result_to_evidence(industry, risk_type, cyber_report, evidence)
             analyzed.extend(cyber_report.get("files_analyzed", []))
             skipped.extend(cyber_report.get("files_skipped", []))
+        for original_name, data in uploads:
+            ext = PurePosixPath(original_name.replace("\\", "/")).suffix.casefold()
+            if ext != ".sarif":
+                continue
+            fname = PurePosixPath(original_name.replace("\\", "/")).name
+            try:
+                sarif_res = parse_sarif(data, fname)
+                found_any = _add_value(
+                    evidence,
+                    industry,
+                    risk_type,
+                    "vulnerabilities",
+                    sarif_res.vulnerabilities,
+                    fname,
+                    f"runs:{sarif_res.runs_processed}",
+                    "sarif_2_1_parser",
+                )
+                found_crit = _add_value(
+                    evidence,
+                    industry,
+                    risk_type,
+                    "critical_vulnerabilities",
+                    sarif_res.critical_vulnerabilities,
+                    fname,
+                    f"runs:{sarif_res.runs_processed}",
+                    "sarif_2_1_parser",
+                )
+                if found_any or found_crit:
+                    analyzed.append(fname)
+            except ValueError as err:
+                skipped.append({"file": fname, "reason": str(err)})
     elif industry == "MANUFACTURING":
         manufacturing_report = analyze_manufacturing_uploads(risk_type, uploads)
         _scan_result_to_evidence(industry, risk_type, manufacturing_report, evidence)
@@ -510,6 +567,33 @@ def extract_service_documents(
                         skipped.append({"file": extracted_name, "reason": reason})
                         continue
                     found = _extract_rows(industry, risk_type, extracted_name, rows, evidence)
+                    if risk_type == "FRAUD" and not found:
+                        try:
+                            tx_res = analyze_transaction_csv(content, extracted_name)
+                            if tx_res.transaction_amount is not None:
+                                found = _add_value(
+                                    evidence,
+                                    industry,
+                                    risk_type,
+                                    "transaction_amount",
+                                    tx_res.transaction_amount,
+                                    extracted_name,
+                                    f"rows:{tx_res.total_transactions}",
+                                    "transaction_csv_analyzer",
+                                ) or found
+                            if tx_res.velocity is not None:
+                                found = _add_value(
+                                    evidence,
+                                    industry,
+                                    risk_type,
+                                    "velocity",
+                                    tx_res.velocity,
+                                    extracted_name,
+                                    f"window:30d",
+                                    "transaction_csv_analyzer",
+                                ) or found
+                        except ValueError:
+                            pass
                 elif extracted_extension in {".xlsx", ".xls"}:
                     rows, reason = parse_spreadsheet_rows(extracted_name, content)
                     if reason:

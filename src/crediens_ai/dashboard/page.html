@@ -406,6 +406,10 @@
           <div class="workflow-step"><span>3</span>Review extracted values</div>
           <div class="workflow-step"><span>4</span>Run assessment</div>
         </div>
+        <div class="actions" style="margin-bottom:14px;">
+          <button id="mode-manual-btn" class="primary" type="button">Manual / Direct Entry</button>
+          <button id="mode-smart-intake-btn" class="secondary" type="button">Smart Intake (Guided + Upload)</button>
+        </div>
         <form id="assessment-form">
           <div class="fields">
             <div><label for="industry">Industry</label><select id="industry" required></select></div>
@@ -439,6 +443,48 @@
             <button id="run-protected" class="primary" type="button" hidden>Save assessment to protected audit</button>
           </div>
         </form>
+        <section id="smart-intake-panel" class="section" hidden aria-live="polite">
+          <h3>Smart Intake — Guided Data Collection</h3>
+          <p class="notice">Provide information via documents, simple questions, or both. Missing technical evidence is never guessed or treated as normal.</p>
+          <div class="fields" style="margin-bottom:12px;">
+            <div>
+              <label for="si-industry">Industry</label>
+              <select id="si-industry"></select>
+            </div>
+            <div>
+              <label for="si-risk-type">Risk type</label>
+              <select id="si-risk-type"></select>
+            </div>
+            <div>
+              <label for="si-mode">Collection mode</label>
+              <select id="si-mode">
+                <option value="both">Both (Documents + Questions)</option>
+                <option value="upload">Document Upload Only</option>
+                <option value="questions">Guided Questions Only</option>
+              </select>
+            </div>
+          </div>
+          <div id="si-upload-box" class="section" style="margin-top:10px;">
+            <h4>1. Upload Supporting Documents</h4>
+            <p class="notice">Supported: PDF, CSV, Excel, SARIF (.sarif), Coverage (.xml, .lcov, .info), logs, and images.</p>
+            <input id="si-files" type="file" multiple>
+            <button id="si-extract-btn" class="secondary" type="button" style="margin-left:8px;">Extract from files</button>
+            <p id="si-extract-status" class="notice" role="status"></p>
+          </div>
+          <div id="si-questions-box" class="section" style="margin-top:10px;">
+            <h4>2. Guided Questions</h4>
+            <div id="si-questions-fields" class="fields"></div>
+          </div>
+          <div class="actions" style="margin-top:12px;">
+            <button id="si-review-btn" class="secondary" type="button">Review &amp; Validate</button>
+            <button id="si-submit-btn" class="primary" type="button" disabled>Submit Smart Intake Assessment</button>
+          </div>
+          <div id="si-review-box" class="section" style="margin-top:12px;" hidden>
+            <h4>3. Review Extracted &amp; Answered Values</h4>
+            <p id="si-review-summary" class="notice"></p>
+            <div id="si-review-list"></div>
+          </div>
+        </section>
         <div id="assessment-result" aria-live="polite" aria-atomic="true"></div>
       </div>
     </section>
@@ -2772,6 +2818,259 @@
     });
 
     loadCatalog();
+
+    // --- Smart Intake UI Controller ---
+    (function initSmartIntake() {
+      const manualForm = document.getElementById("assessment-form");
+      const siPanel = document.getElementById("smart-intake-panel");
+      const modeManualBtn = document.getElementById("mode-manual-btn");
+      const modeSmartBtn = document.getElementById("mode-smart-intake-btn");
+      const siIndustry = document.getElementById("si-industry");
+      const siRiskType = document.getElementById("si-risk-type");
+      const siMode = document.getElementById("si-mode");
+      const siUploadBox = document.getElementById("si-upload-box");
+      const siQuestionsBox = document.getElementById("si-questions-box");
+      const siQuestionsFields = document.getElementById("si-questions-fields");
+      const siExtractBtn = document.getElementById("si-extract-btn");
+      const siExtractStatus = document.getElementById("si-extract-status");
+      const siReviewBtn = document.getElementById("si-review-btn");
+      const siSubmitBtn = document.getElementById("si-submit-btn");
+      const siReviewBox = document.getElementById("si-review-box");
+      const siReviewSummary = document.getElementById("si-review-summary");
+      const siReviewList = document.getElementById("si-review-list");
+
+      let siExtractedMetrics = {};
+      let siManualOverrides = {};
+      let siFieldsSpec = [];
+
+      function syncServiceDropdowns() {
+        if (!siIndustry.options.length && industrySelect.options.length) {
+          Array.from(industrySelect.options).forEach((opt) => {
+            const o = document.createElement("option");
+            o.value = opt.value;
+            o.textContent = opt.textContent;
+            siIndustry.appendChild(o);
+          });
+        }
+        siIndustry.value = industrySelect.value || "BANKING";
+        siRiskType.replaceChildren();
+        Object.keys(modules[siIndustry.value] || {}).forEach((rt) => {
+          const o = document.createElement("option");
+          o.value = rt;
+          o.textContent = rt.replaceAll("_", " ");
+          siRiskType.appendChild(o);
+        });
+        if (riskSelect.value && modules[siIndustry.value]?.[riskSelect.value]) {
+          siRiskType.value = riskSelect.value;
+        }
+      }
+
+      async function loadSmartIntakeFields() {
+        const ind = siIndustry.value;
+        const rt = siRiskType.value;
+        if (!ind || !rt) return;
+        siExtractedMetrics = {};
+        siManualOverrides = {};
+        siReviewBox.hidden = true;
+        siSubmitBtn.disabled = true;
+        siExtractStatus.textContent = "";
+        siQuestionsFields.replaceChildren();
+        try {
+          const resp = await api(`/api/intake/fields/${encodeURIComponent(ind)}/${encodeURIComponent(rt)}`);
+          siFieldsSpec = resp.fields || [];
+          renderQuestionsForm();
+        } catch (err) {
+          const p = document.createElement("p");
+          p.className = "notice";
+          p.textContent = err.message || "Smart Intake is not available for this service.";
+          siQuestionsFields.appendChild(p);
+        }
+      }
+
+      function renderQuestionsForm() {
+        siQuestionsFields.replaceChildren();
+        siFieldsSpec.forEach((f) => {
+          const wrap = document.createElement("div");
+          const label = document.createElement("label");
+          label.setAttribute("for", `si-q-${f.model_field}`);
+          label.textContent = f.question ? `${f.question}${f.unit ? ` (${f.unit})` : ""}` : `${f.label} [Evidence Required]`;
+          wrap.appendChild(label);
+
+          if (f.input_type === "readonly") {
+            const note = document.createElement("p");
+            note.className = "notice";
+            note.style.color = "#b91c1c";
+            note.textContent = f.blocker_message || "Requires uploaded technical evidence.";
+            wrap.appendChild(note);
+          } else if (f.input_type === "radio" && Array.isArray(f.options)) {
+            const sel = document.createElement("select");
+            sel.id = `si-q-${f.model_field}`;
+            const blank = document.createElement("option");
+            blank.value = "";
+            blank.textContent = "-- Leave blank / select --";
+            sel.appendChild(blank);
+            f.options.forEach((opt) => {
+              const o = document.createElement("option");
+              o.value = opt;
+              o.textContent = opt;
+              sel.appendChild(o);
+            });
+            wrap.appendChild(sel);
+          } else {
+            const inp = document.createElement("input");
+            inp.id = `si-q-${f.model_field}`;
+            inp.type = f.input_type === "date" ? "date" : "text";
+            inp.placeholder = f.input_type === "year" ? "YYYY (e.g. 2018)"
+              : f.input_type === "month_year" ? "MM/YYYY (e.g. 03/2020)"
+              : f.input_type === "slider" ? "0 - 100%"
+              : "Leave blank if unknown";
+            wrap.appendChild(inp);
+          }
+          siQuestionsFields.appendChild(wrap);
+        });
+      }
+
+      function collectQuestionAnswers() {
+        const answers = {};
+        siFieldsSpec.forEach((f) => {
+          if (f.input_type === "readonly") return;
+          const el = document.getElementById(`si-q-${f.model_field}`);
+          if (el && el.value && el.value.trim() !== "") {
+            answers[f.model_field] = el.value.trim();
+          }
+        });
+        return answers;
+      }
+
+      function updateModeVisibility() {
+        const m = siMode.value;
+        siUploadBox.hidden = m === "questions";
+        siQuestionsBox.hidden = m === "upload";
+      }
+
+      modeManualBtn.addEventListener("click", () => {
+        manualForm.hidden = false;
+        siPanel.hidden = true;
+        modeManualBtn.className = "primary";
+        modeSmartBtn.className = "secondary";
+      });
+
+      modeSmartBtn.addEventListener("click", () => {
+        manualForm.hidden = true;
+        siPanel.hidden = false;
+        modeManualBtn.className = "secondary";
+        modeSmartBtn.className = "primary";
+        syncServiceDropdowns();
+        updateModeVisibility();
+        loadSmartIntakeFields();
+      });
+
+      siIndustry.addEventListener("change", () => {
+        siRiskType.replaceChildren();
+        Object.keys(modules[siIndustry.value] || {}).forEach((rt) => {
+          const o = document.createElement("option");
+          o.value = rt;
+          o.textContent = rt.replaceAll("_", " ");
+          siRiskType.appendChild(o);
+        });
+        loadSmartIntakeFields();
+      });
+      siRiskType.addEventListener("change", loadSmartIntakeFields);
+      siMode.addEventListener("change", updateModeVisibility);
+
+      siExtractBtn.addEventListener("click", async () => {
+        const filesInput = document.getElementById("si-files");
+        if (!filesInput.files || !filesInput.files.length) {
+          siExtractStatus.textContent = "Please choose one or more files first.";
+          return;
+        }
+        const fd = new FormData();
+        Array.from(filesInput.files).forEach((f) => fd.append("files", f));
+        siExtractStatus.textContent = "Extracting evidence...";
+        try {
+          const res = await fetch(
+            `/api/intake/extract/${encodeURIComponent(siIndustry.value)}/${encodeURIComponent(siRiskType.value)}`,
+            { method: "POST", body: fd }
+          );
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Extraction failed.");
+          siExtractedMetrics = data.extraction?.metrics || {};
+          const analyzed = (data.extraction?.files_analyzed || []).length;
+          siExtractStatus.textContent = `Analyzed ${analyzed} file(s). Click "Review & Validate" to inspect values.`;
+          renderReview(data.review);
+        } catch (err) {
+          siExtractStatus.textContent = err.message || "Extraction error.";
+        }
+      });
+
+      async function runReview() {
+        const payload = {
+          extracted_metrics: siExtractedMetrics,
+          question_answers: collectQuestionAnswers(),
+          manual_overrides: siManualOverrides,
+        };
+        const review = await api(
+          `/api/intake/review/${encodeURIComponent(siIndustry.value)}/${encodeURIComponent(siRiskType.value)}`,
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
+        );
+        renderReview(review);
+      }
+
+      function renderReview(review) {
+        siReviewBox.hidden = false;
+        const s = review.source_summary || {};
+        siReviewSummary.textContent = `Status: ${review.evidence_status.toUpperCase()} · ${s.document || 0} from documents, ${s.question || 0} from your answers, ${s.manual || 0} manual edits.`;
+        siReviewList.replaceChildren();
+        (review.fields || []).forEach((f) => {
+          const row = document.createElement("div");
+          row.style.cssText = "padding:8px 0; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap;";
+          const left = document.createElement("div");
+          const title = document.createElement("strong");
+          title.textContent = `${f.label} (${f.model_field})`;
+          left.appendChild(title);
+          const meta = document.createElement("div");
+          meta.className = "notice";
+          meta.textContent = f.status === "confirmed"
+            ? `${f.source_label || "Confirmed"}${f.computation_trace ? ` — ${f.computation_trace}` : ""}`
+            : (f.error || f.blocker_message || "Missing — provide via upload or question.");
+          left.appendChild(meta);
+          row.appendChild(left);
+
+          const right = document.createElement("div");
+          const badge = document.createElement("span");
+          badge.textContent = f.status === "confirmed" ? `${f.value}${f.unit ? ` ${f.unit}` : ""}` : f.status.toUpperCase();
+          badge.style.cssText = f.status === "confirmed"
+            ? "padding:4px 8px; border-radius:6px; background:#dcfce7; color:#166534; font-weight:600;"
+            : "padding:4px 8px; border-radius:6px; background:#fee2e2; color:#991b1b; font-weight:600;";
+          right.appendChild(badge);
+          row.appendChild(right);
+          siReviewList.appendChild(row);
+        });
+        siSubmitBtn.disabled = !review.ready_to_submit;
+      }
+
+      siReviewBtn.addEventListener("click", () => runReview().catch((e) => {
+        siReviewBox.hidden = false;
+        siReviewSummary.textContent = e.message || "Review failed.";
+      }));
+
+      siSubmitBtn.addEventListener("click", async () => {
+        const payload = {
+          extracted_metrics: siExtractedMetrics,
+          question_answers: collectQuestionAnswers(),
+          manual_overrides: siManualOverrides,
+        };
+        try {
+          const result = await api(
+            `/api/intake/submit/${encodeURIComponent(siIndustry.value)}/${encodeURIComponent(siRiskType.value)}`,
+            { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
+          );
+          renderAssessmentResult(result);
+        } catch (err) {
+          siReviewSummary.textContent = err.message || "Submission failed.";
+        }
+      });
+    })();
   </script>
 </body>
 </html>
