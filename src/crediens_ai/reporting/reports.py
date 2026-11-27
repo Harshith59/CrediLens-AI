@@ -25,13 +25,27 @@ class ReportBuilder:
         timestamp: str,
         recommendations: List[str],
         explanation: Dict[str, Any],
+        source_context: str = "SYNTHETIC_DEMO",
     ) -> Dict[str, Any]:
+        uploaded_project = source_context == "UPLOADED_PROJECT_EVIDENCE"
         return {
-            "report_type": "PUBLIC_DEMO",
+            "report_type": "PUBLIC_FILE_ANALYSIS" if uploaded_project else "PUBLIC_DEMO",
             "demo": True,
             "disclaimer": (
-                "Synthetic demonstration only. Do not use this result for real-world "
-                "credit, fraud, safety, or other consequential decisions."
+                (
+                    "Preliminary project assessment using values supplied by the user after "
+                    "file review. CrediLens does not verify that those values came from the "
+                    "uploaded files. Do not use this result for consequential decisions."
+                    if uploaded_project
+                    else
+                    "Synthetic demonstration only. Do not use this result for real-world "
+                    "credit, fraud, safety, or other consequential decisions."
+                )
+            ),
+            "data_source": (
+                "User-supplied values after file review; source correspondence is not verified."
+                if uploaded_project
+                else "Synthetic demonstration inputs"
             ),
             "industry": industry,
             "risk_type": risk_type,

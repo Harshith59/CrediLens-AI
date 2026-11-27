@@ -100,6 +100,8 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(private_audit_response.status_code, 401)
         self.assertEqual(reviewer_action_response.status_code, 401)
         self.assertEqual(dashboard_response.status_code, 200)
+        self.assertIn("Drop files here or choose files", dashboard_response.text)
+        self.assertIn('fetch("/api/demo/file-analysis"', dashboard_response.text)
         self.assertIn('setAttribute("role", "meter")', dashboard_response.text)
         self.assertIn("Exact backend value (JSON risk_probability)", dashboard_response.text)
 
@@ -127,6 +129,7 @@ class ApiFlowTests(unittest.TestCase):
             "report_type",
             "demo",
             "disclaimer",
+            "data_source",
             "industry",
             "risk_type",
             "risk_probability",
@@ -148,6 +151,7 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(report["scoring_method"], "HEURISTIC")
         self.assertEqual(report["timestamp"], assessment["timestamp"])
         self.assertIn("Synthetic demonstration only", report["disclaimer"])
+        self.assertEqual(report["data_source"], "Synthetic demonstration inputs")
         self.assertFalse(report["explanation"]["attribution_available"])
         self.assertIn("not model feature attributions", report["explanation"]["limitation"])
         self.assertTrue(report["explanation"]["summary"])
@@ -220,6 +224,98 @@ class ApiFlowTests(unittest.TestCase):
         self.assertNotIn("sk_live_secret_value_12345", json.dumps(report))
         self.assertIn("Download scan JSON", self.client.get("/dashboard").text)
         self.assertEqual(json.loads(response.text)["report"]["scan_id"], report["scan_id"])
+
+    def test_public_file_analysis_detects_project_and_accepts_multiple_files_without_auth(self):
+        self.client.headers.pop("X-API-Key")
+        project = io.BytesIO()
+        with zipfile.ZipFile(project, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("src/app.py", b"print('not executed')")
+            archive.writestr("coverage.json", b'{"totals":{"percent_covered":83}}')
+        audit_count_before = engine.audit_store.count()
+        response = self.client.post(
+            "/api/demo/file-analysis",
+            files=[
+                ("files", ("README.md", b"Team size: 5\nBug count: 2", "text/markdown")),
+                ("files", ("project.zip", project.getvalue(), "application/zip")),
+            ],
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()["report"]
+        self.assertEqual(report["analysis_category"]["category"], "IT_PROJECT")
+        self.assertEqual(report["analysis_category"]["confidence"], "HIGH")
+        self.assertFalse(report["analysis_category"]["requires_confirmation"])
+        self.assertTrue(report["analysis_category"]["supported"])
+        self.assertIn("multiple explicitly labelled project metrics", report["analysis_category"]["reason"])
+        self.assertTrue(report["public_demo_mode"])
+        self.assertEqual(report["data_source"], "User-uploaded files; contents are not necessarily synthetic.")
+        self.assertEqual(report["metrics"]["team_size"]["value"], 5)
+        self.assertEqual(report["metrics"]["test_coverage"]["value"], 83)
+        self.assertEqual(len(report["uploaded_filenames"]), 2)
+        self.assertNotIn("print('not executed')", json.dumps(report))
+        self.assertFalse(report["demo"])
+        self.assertEqual(engine.audit_store.count(), audit_count_before)
+
+    def test_public_file_analysis_requires_category_confirmation_when_project_structure_is_absent(self):
+        self.client.headers.pop("X-API-Key")
+        response = self.client.post(
+            "/api/demo/file-analysis",
+            files={"files": ("resume.txt", b"Experience: analyst\nEducation: economics", "text/plain")},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()["report"]
+        self.assertEqual(report["analysis_category"]["category"], "UNCERTAIN")
+        self.assertEqual(report["analysis_category"]["suggested_category"], "RESUME_JOB")
+        self.assertEqual(report["analysis_category"]["confidence"], "LOW")
+        self.assertTrue(report["analysis_category"]["requires_confirmation"])
+        self.assertFalse(report["analysis_category"]["supported"])
+        self.assertTrue(any(
+            option["category"] == "RESUME_JOB" and not option["supported_for_uploads"]
+            for option in report["available_categories"]
+        ))
+
+    def test_public_file_analysis_rejects_unsupported_and_too_many_files(self):
+        self.client.headers.pop("X-API-Key")
+        unsupported = self.client.post(
+            "/api/demo/file-analysis",
+            files={"files": ("installer.exe", b"must not run", "application/octet-stream")},
+        )
+        too_many = self.client.post(
+            "/api/demo/file-analysis",
+            files=[
+                ("files", (f"notes-{index}.txt", b"small", "text/plain"))
+                for index in range(4)
+            ],
+        )
+
+        self.assertEqual(unsupported.status_code, 400)
+        self.assertIn("Unsupported file type", unsupported.json()["detail"])
+        self.assertEqual(too_many.status_code, 413)
+        self.assertIn("no more than 3", too_many.json()["detail"])
+
+    def test_uploaded_project_assessment_uses_non_synthetic_report_disclaimer(self):
+        self.client.headers.pop("X-API-Key")
+        sample = self.client.get("/api/demo/modules").json()["modules"]["IT"]["PROJECT"]["sample"]
+        audit_count_before = engine.audit_store.count()
+
+        response = self.client.post(
+            "/api/demo/project-assessments",
+            json={"data": sample},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        assessment = response.json()
+        report = assessment["report"]
+        self.assertEqual(report["report_type"], "PUBLIC_FILE_ANALYSIS")
+        self.assertEqual(report["data_source"], "User-supplied values after file review; source correspondence is not verified.")
+        self.assertIn("does not verify that those values came from the uploaded files", report["disclaimer"])
+        self.assertNotIn("Synthetic demonstration only", report["disclaimer"])
+        self.assertEqual(report["risk_probability"], assessment["risk_probability"])
+        self.assertEqual(report["risk_level"], assessment["risk_level"])
+        self.assertEqual(report["decision"], assessment["decision"])
+        self.assertEqual(assessment["verification_status"], "REQUIRES_HUMAN_VERIFICATION")
+        self.assertEqual(engine.audit_store.count(), audit_count_before)
 
     def test_project_scan_uses_existing_engine_and_does_not_persist_uploaded_data(self):
         project = io.BytesIO()

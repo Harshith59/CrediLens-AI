@@ -104,6 +104,11 @@
     .module-tag:hover, .module-tag:focus-visible { background: #d8e9f0; outline: 2px solid var(--blue); outline-offset: 2px; }
     .empty-state { padding: 16px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 13px; }
     .scan-metric-table input, .scan-metric-table select { min-width: 120px; }
+    .upload-dropzone { display: grid; place-items: center; min-height: 150px; margin: 12px 0; padding: 20px; border: 2px dashed #91aab8; border-radius: 10px; background: #f8fbfc; text-align: center; }
+    .upload-dropzone.dragover { border-color: var(--blue); background: #eaf5f8; }
+    .upload-dropzone strong { display: block; color: var(--ink); }
+    .upload-dropzone p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+    .upload-list { margin: 8px 0; padding-left: 20px; color: var(--muted); font-size: 13px; }
     .scan-finding { padding: 11px 13px; margin: 8px 0; border: 1px solid var(--line); border-radius: 7px; background: #fbfcfd; }
     .scan-finding strong { display: block; }
     .scan-finding p { margin: 5px 0; font-size: 13px; }
@@ -196,16 +201,20 @@
     </section>
     <section id="project-scanner" class="panel">
       <div class="section">
-        <h2>Project Scanner</h2>
-        <p class="notice">Inspect a software project using non-executing, local evidence checks. Uploads are held temporarily for analysis and are not stored in audit history. Use only projects you are authorized to share.</p>
-        <p class="notice">Supported uploads: ZIP, PDF, DOCX, TXT, Markdown, CSV. Default limits: 8 MiB combined, 4 MiB per file, 300 archive entries, and 2 MiB per archive member. ZIP files are inspected without extracting to disk. PDF OCR and dependency vulnerability databases are not configured.</p>
-        <p id="scanner-access-status" class="notice" role="status">Connect with an analyst API key in Staff workspace access to scan.</p>
+        <h2>Upload files for a first look</h2>
+        <p class="notice">Choose up to 3 related files. We inspect file contents without running code, tests, scripts, installers, or builds. Uploads and results are not saved to private audit history. Do not upload secrets or sensitive personal information.</p>
+        <p class="notice">Supported formats: ZIP, PDF, DOCX, TXT, Markdown, and CSV. Public upload limits: 2 MiB combined, 1 MiB per file, 100 archive entries, and 512 KiB per archive member. Image-only PDF OCR is not available.</p>
         <form id="project-scan-form">
-          <label for="project-scan-files">Project files
-            <input id="project-scan-files" type="file" accept=".zip,.pdf,.docx,.txt,.md,.markdown,.csv" multiple required>
+          <label class="upload-dropzone" id="project-upload-dropzone" for="project-scan-files">
+            <span>
+              <strong>Drop files here or choose files</strong>
+              <p>ZIP · PDF · DOCX · TXT · MD · MARKDOWN · CSV</p>
+            </span>
+            <input id="project-scan-files" type="file" accept=".zip,.pdf,.docx,.txt,.md,.markdown,.csv" multiple required hidden>
           </label>
+          <ul id="project-scan-file-list" class="upload-list" aria-live="polite"></ul>
           <div class="actions">
-            <button id="project-scan-submit" class="primary" type="submit" disabled>Scan project</button>
+            <button id="project-scan-submit" class="primary" type="submit" disabled>Analyze files</button>
           </div>
         </form>
         <div id="project-scan-status" class="notice" aria-live="polite"></div>
@@ -649,15 +658,11 @@
         });
         document.getElementById("run-protected").hidden = false;
         document.getElementById("close-workspace").hidden = false;
-        document.getElementById("project-scan-submit").disabled = false;
-        setText(document.getElementById("scanner-access-status"), "Analyst workspace connected. Scans and reports are limited to this authorized browser session.");
         statusText.textContent = "Connected";
         statusText.className = "success workspace-status";
       } catch (error) {
         workspaceApiKey = "";
         apiKeyInput.value = "";
-        document.getElementById("project-scan-submit").disabled = true;
-        setText(document.getElementById("scanner-access-status"), "Connect with an analyst API key in Staff workspace access to scan.");
         statusText.textContent = "Connection failed";
         statusText.className = "error workspace-status";
         showWorkspaceError(error);
@@ -879,10 +884,37 @@
       const target = document.getElementById("project-scan-result");
       target.replaceChildren();
 
+      const detection = report.analysis_category || {};
       const summary = document.createElement("div");
       summary.className = "result-explanation";
-      setText(summary, `Scan ${report.scan_id} · ${report.project_type.join(", ")} · ${report.files_analyzed.length} analyzed file(s) · ${report.files_skipped.length} skipped file(s) · ${report.languages.join(", ") || "language not detected"} · test execution ${report.tests.execution_status.toLowerCase()} (${report.tests.files_detected.length} test file(s) detected). Evidence may be incomplete; verify it before use.`);
+      setText(summary, `Detected: ${detection.label || "Analysis type needs confirmation"} · ${detection.confidence || "LOW"} confidence. ${detection.reason || ""} ${report.files_analyzed.length} file(s) analyzed; ${report.files_skipped.length} skipped. Evidence may be incomplete and must be checked.`);
       target.appendChild(summary);
+
+      const categoryField = document.createElement("div");
+      categoryField.className = "fields";
+      const categoryLabel = document.createElement("label");
+      categoryLabel.htmlFor = "upload-analysis-category";
+      setText(categoryLabel, detection.requires_confirmation ? "Which analysis do you need?" : "Correct the detected analysis if needed");
+      const categorySelect = document.createElement("select");
+      categorySelect.id = "upload-analysis-category";
+      const emptyCategory = document.createElement("option");
+      emptyCategory.value = "";
+      setText(emptyCategory, "Choose an analysis type");
+      categorySelect.appendChild(emptyCategory);
+      (report.available_categories || []).forEach((optionData) => {
+        const option = document.createElement("option");
+        option.value = optionData.category;
+        option.dataset.supported = String(optionData.supported_for_uploads);
+        setText(option, `${optionData.label}${optionData.supported_for_uploads ? "" : " — not available for uploads yet"}`);
+        categorySelect.appendChild(option);
+      });
+      if (detection.category === "IT_PROJECT" && detection.supported) {
+        categorySelect.value = "IT_PROJECT";
+      }
+      const categoryHelp = document.createElement("p");
+      categoryHelp.className = "notice";
+      setText(categoryHelp, "Uploaded-file assessment is currently available for IT project evidence only. Other categories are not sent to a different engine; their upload-based analysis is not implemented yet.");
+      categoryField.append(categoryLabel, categorySelect, categoryHelp);
 
       const factsHeading = document.createElement("h3");
       setText(factsHeading, `Explicitly documented facts (${report.documented_facts.length})`);
@@ -913,6 +945,17 @@
       const metricsNote = document.createElement("p");
       metricsNote.className = "notice";
       setText(metricsNote, "Unknown or conflicting values stay blank. Complete or correct the values before assessment; edits are labelled as manually supplied in the report. TODO comments are not converted into pending tasks.");
+      const missingMetrics = Object.entries(projectScanMetrics)
+        .filter(([, metric]) => metric.value === null || metric.status === "conflicting_evidence")
+        .map(([name]) => name.replaceAll("_", " "));
+      const missingInfo = document.createElement("p");
+      missingInfo.className = "result-explanation";
+      setText(
+        missingInfo,
+        missingMetrics.length
+          ? `Information still needed to run the existing project assessment: ${missingMetrics.join(", ")}. These are required inputs, not values we can safely guess.`
+          : "The scanner found a value for each required project input. Please verify every value and source before continuing."
+      );
       const metricsTable = document.createElement("div");
       metricsTable.className = "table-wrap";
       const table = document.createElement("table");
@@ -969,9 +1012,22 @@
       const assessButton = document.createElement("button");
       assessButton.className = "primary";
       assessButton.type = "button";
-      assessButton.disabled = !workspaceApiKey;
-      setText(assessButton, "Run IT / PROJECT assessment with these values");
+      assessButton.disabled = categorySelect.value !== "IT_PROJECT";
+      setText(assessButton, "Analyze reviewed project details");
       assessButton.addEventListener("click", runScannedAssessment);
+      categorySelect.addEventListener("change", () => {
+        assessButton.disabled = categorySelect.value !== "IT_PROJECT";
+        const assessmentTarget = document.getElementById("project-scan-assessment-result");
+        assessmentTarget.replaceChildren();
+        assessmentTarget.className = "notice";
+        if (categorySelect.value && categorySelect.value !== "IT_PROJECT") {
+          setText(assessmentTarget, "This upload category has no compatible file-analysis engine yet. Your files were not analyzed with an unrelated risk formula.");
+        } else if (categorySelect.value === "IT_PROJECT") {
+          setText(assessmentTarget, "Project assessment selected. Review or correct the extracted values below; unknown values must be supplied because the existing project engine requires them.");
+        } else {
+          setText(assessmentTarget, "Choose an analysis type to continue. No category will be selected automatically when evidence is uncertain.");
+        }
+      });
       const reportButton = document.createElement("button");
       reportButton.className = "secondary";
       reportButton.type = "button";
@@ -1022,7 +1078,7 @@
         setText(item, limitation);
         limitations.appendChild(item);
       });
-      target.append(metricsHeading, metricsNote, metricsTable, actions, result, findingsHeading, findings);
+      target.append(categoryField, metricsHeading, metricsNote, missingInfo, metricsTable, actions, result, findingsHeading, findings);
       const limitationsHeading = document.createElement("h3");
       setText(limitationsHeading, "Analysis limitations");
       target.append(limitationsHeading, limitations);
@@ -1071,9 +1127,12 @@
       resultTarget.className = "notice";
       setText(resultTarget, "Running the existing IT / PROJECT risk engine with the reviewed values…");
       try {
-        const assessment = await api("/api/demo/assessments", {
+        if (document.getElementById("upload-analysis-category")?.value !== "IT_PROJECT") {
+          throw new Error("Choose IT project analysis before running this assessment.");
+        }
+        const assessment = await api("/api/demo/project-assessments", {
           method: "POST",
-          body: JSON.stringify({ industry: "IT", risk_type: "PROJECT", data })
+          body: JSON.stringify({ data })
         });
         const result = document.createElement("div");
         result.className = "risk-score-panel";
@@ -1101,6 +1160,9 @@
         const exactProbability = document.createElement("p");
         exactProbability.className = "result-detail";
         setText(exactProbability, `Exact backend risk_probability: ${assessment.risk_probability}`);
+        const verification = document.createElement("p");
+        verification.className = "result-detail";
+        setText(verification, "Confidence is not calibrated. File-derived values and this preliminary result require human verification; no score is a verified fact.");
         const recommendations = document.createElement("ul");
         recommendations.className = "recommendation-list";
         (assessment.report.recommendations || []).forEach((recommendation) => {
@@ -1108,7 +1170,7 @@
           setText(item, recommendation);
           recommendations.appendChild(item);
         });
-        result.append(heading, gauge, exactProbability, method, recommendations);
+        result.append(heading, gauge, exactProbability, method, verification, recommendations);
         resultTarget.replaceChildren(result);
         resultTarget.className = "";
         projectScanReport = {
@@ -1138,34 +1200,40 @@
       const button = document.getElementById("project-scan-submit");
       const result = document.getElementById("project-scan-result");
       result.replaceChildren();
-      if (!workspaceApiKey) {
-        setText(status, "Connect with an analyst API key before scanning.");
-        return;
-      }
       if (!filesInput.files.length) {
         setText(status, "Choose at least one supported file.");
         return;
       }
+      const selectedFiles = Array.from(filesInput.files);
+      const uploadValidation = validateProjectFiles(selectedFiles);
+      if (uploadValidation) {
+        setText(status, uploadValidation);
+        status.className = "error";
+        return;
+      }
       const form = new FormData();
-      Array.from(filesInput.files).forEach((file) => form.append("files", file, file.name));
+      selectedFiles.forEach((file) => form.append("files", file, file.name));
       button.disabled = true;
       status.className = "notice";
-      setText(status, "Uploading and inspecting files locally…");
+      setText(status, "Step 1 of 3 · Validating file types and size…");
+      const progressTimer = setTimeout(() => {
+        setText(status, "Step 2 of 3 · Detecting the likely analysis category and extracting available evidence…");
+      }, 800);
       try {
-        const response = await fetch("/api/v1/project-scan", {
+        const response = await fetch("/api/demo/file-analysis", {
           method: "POST",
-          headers: { "X-API-Key": workspaceApiKey },
           body: form,
           signal: AbortSignal.timeout(90000)
         });
         const body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(body.detail || `Project scan failed (${response.status})`);
+        if (!response.ok) throw new Error(body.detail || `File analysis failed (${response.status})`);
         if (body.status !== "SUCCESS" || !body.report?.scan_id) {
-          throw new Error("The scanner response was incomplete.");
+          throw new Error("The file analysis response was incomplete.");
         }
+        setText(status, "Step 3 of 3 · Preparing findings and evidence…");
         renderProjectScan(body.report);
         status.className = "notice";
-        setText(status, `Scan complete · ${body.report.files_analyzed.length} file(s) analyzed. Results are not persisted on the server.`);
+        setText(status, `Analysis complete · ${body.report.files_analyzed.length} file(s) analyzed. Results are not persisted on the server.`);
       } catch (error) {
         if (error.name === "TimeoutError") {
           setText(status, "The scan request timed out. Try fewer or smaller files.");
@@ -1176,8 +1244,40 @@
         }
         status.className = "error";
       } finally {
-        button.disabled = !workspaceApiKey;
+        clearTimeout(progressTimer);
+        button.disabled = false;
       }
+    }
+
+    function validateProjectFiles(files) {
+      const supportedExtensions = new Set([".zip", ".pdf", ".docx", ".txt", ".md", ".markdown", ".csv"]);
+      if (files.length > 3) return "Choose no more than 3 related files.";
+      let totalBytes = 0;
+      for (const file of files) {
+        const extension = `.${file.name.split(".").pop().toLowerCase()}`;
+        if (!supportedExtensions.has(extension)) return `${file.name}: this file type is not supported.`;
+        if (file.size > 1024 * 1024) return `${file.name}: each file must be 1 MiB or smaller.`;
+        totalBytes += file.size;
+      }
+      if (totalBytes > 2 * 1024 * 1024) return "Combined uploads must be 2 MiB or smaller.";
+      return "";
+    }
+
+    function renderSelectedProjectFiles() {
+      const filesInput = document.getElementById("project-scan-files");
+      const list = document.getElementById("project-scan-file-list");
+      const status = document.getElementById("project-scan-status");
+      list.replaceChildren();
+      const files = Array.from(filesInput.files);
+      files.forEach((file) => {
+        const item = document.createElement("li");
+        setText(item, `${file.name} · ${(file.size / 1024).toFixed(1)} KiB`);
+        list.appendChild(item);
+      });
+      const validation = validateProjectFiles(files);
+      status.className = validation ? "error" : "notice";
+      setText(status, validation || (files.length ? "Files ready for validation." : ""));
+      document.getElementById("project-scan-submit").disabled = Boolean(validation) || files.length === 0;
     }
 
     function assessmentPayload() {
@@ -1270,13 +1370,13 @@
     document.getElementById("close-workspace").addEventListener("click", () => {
       workspaceApiKey = "";
       apiKeyInput.value = "";
-      document.getElementById("project-scan-submit").disabled = true;
       document.getElementById("project-scan-files").value = "";
+      document.getElementById("project-scan-file-list").replaceChildren();
       document.getElementById("project-scan-result").replaceChildren();
       document.getElementById("project-scan-status").replaceChildren();
+      document.getElementById("project-scan-submit").disabled = true;
       projectScanReport = null;
       projectScanMetrics = null;
-      setText(document.getElementById("scanner-access-status"), "Connect with an analyst API key in Staff workspace access to scan.");
       document.getElementById("close-workspace").hidden = true;
       document.getElementById("run-protected").hidden = true;
       document.querySelectorAll('.tab[data-panel="audit"], .tab[data-panel="models"]').forEach((tab) => {
@@ -1309,6 +1409,22 @@
       await runAssessment(false);
     });
     document.getElementById("project-scan-form").addEventListener("submit", submitProjectScan);
+    const projectFilesInput = document.getElementById("project-scan-files");
+    const uploadDropzone = document.getElementById("project-upload-dropzone");
+    projectFilesInput.addEventListener("change", renderSelectedProjectFiles);
+    uploadDropzone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      uploadDropzone.classList.add("dragover");
+    });
+    uploadDropzone.addEventListener("dragleave", () => uploadDropzone.classList.remove("dragover"));
+    uploadDropzone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      uploadDropzone.classList.remove("dragover");
+      if (event.dataTransfer?.files) {
+        projectFilesInput.files = event.dataTransfer.files;
+        renderSelectedProjectFiles();
+      }
+    });
     document.getElementById("run-protected").addEventListener("click", () => runAssessment(true));
     document.getElementById("load-sample").addEventListener("click", fillSampleCase);
     document.getElementById("reset-form").addEventListener("click", () => {

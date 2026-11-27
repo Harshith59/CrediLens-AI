@@ -76,6 +76,31 @@ class ExplainabilityAndFairnessTests(unittest.TestCase):
         self.assertEqual(result["top_features"], [])
         self.assertIn("LIME dependency is unavailable", result["notes"])
 
+    def test_lime_reports_unsupported_models_and_invalid_reference_rows(self):
+        class ModelWithoutProbabilities:
+            pass
+
+        X = [[0, 0], [1, 1], [0, 1], [1, 0]]
+        y = [0, 1, 0, 1]
+        model = RandomForestClassifier(n_estimators=5, random_state=42).fit(X, y)
+        explanation = ExplanationEngine(model)
+
+        unsupported_model = ExplanationEngine(ModelWithoutProbabilities()).lime_local(X, y)
+        nonfinite_rows = explanation.lime_local(
+            [[float("nan"), 0], [0, 1]],
+            [0, 1],
+        )
+        ragged_rows = explanation.lime_local([[1, 0], [0]], [0, 1])
+
+        for result in (unsupported_model, nonfinite_rows, ragged_rows):
+            self.assertEqual(result["method"], "not_available")
+            self.assertFalse(result["attribution_available"])
+            self.assertEqual(result["feature_importance"], {})
+            self.assertEqual(result["feature_contributions"], {})
+        self.assertIn("predict_proba", unsupported_model["notes"])
+        self.assertIn("finite numeric", nonfinite_rows["notes"])
+        self.assertIn("two-dimensional", ragged_rows["notes"])
+
     def test_unavailable_explanations_do_not_create_proxy_attributions(self):
         explanation = ExplanationEngine(None)
 

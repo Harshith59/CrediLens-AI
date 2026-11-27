@@ -250,11 +250,20 @@ class ExplanationEngine:
             )
         if lime_tabular is None:
             return self._unavailable("The optional LIME dependency is unavailable.")
-        if len(X) < 2:
+        if not callable(getattr(self.model, "predict_proba", None)):
+            return self._unavailable(
+                "LIME classification requires a fitted model with a predict_proba method."
+            )
+        try:
+            raw_rows = X.to_numpy(dtype=object) if hasattr(X, "to_numpy") else np.asarray(X, dtype=object)
+        except (TypeError, ValueError):
+            return self._unavailable("LIME requires a rectangular two-dimensional reference matrix.")
+        if raw_rows.ndim != 2 or raw_rows.shape[1] == 0:
+            return self._unavailable("LIME requires a rectangular two-dimensional reference matrix.")
+        if raw_rows.shape[0] < 2:
             return self._unavailable(
                 "LIME requires representative reference rows in addition to the assessment row."
             )
-        raw_rows = X.to_numpy(dtype=object) if hasattr(X, "to_numpy") else np.asarray(X, dtype=object)
         if any(
             isinstance(value, bool) or not isinstance(value, (int, float, np.number))
             for row in raw_rows
@@ -264,8 +273,18 @@ class ExplanationEngine:
                 "LIME requires numeric reference data encoded in the same way as the fitted model."
             )
 
-        array = self._prepare_numeric_matrix(X)
-        if len(array) > 0:
+        try:
+            array = np.asarray(raw_rows, dtype=float)
+        except (TypeError, ValueError, OverflowError):
+            return self._unavailable("LIME requires finite numeric reference data.")
+        if not np.isfinite(array).all():
+            return self._unavailable("LIME requires finite numeric reference data.")
+        if len(feature_names) != array.shape[1]:
+            return self._unavailable(
+                "The feature names do not match the LIME reference matrix."
+            )
+
+        try:
             explainer = lime_tabular.LimeTabularExplainer(
                 array,
                 feature_names=feature_names,
@@ -276,11 +295,15 @@ class ExplanationEngine:
             row = array[0]
             explanation = explainer.explain_instance(row, lambda values: self.model.predict_proba(values), num_features=len(feature_names), num_samples=200)
             explanation_dict = dict(explanation.as_list())
+        except (AttributeError, IndexError, NotImplementedError, RuntimeError, TypeError, ValueError) as error:
+            return self._unavailable(
+                f"LIME could not explain this model and reference data ({type(error).__name__})."
+            )
+        if explanation_dict:
             return {
                 "feature_importance": explanation_dict,
                 "top_features": list(explanation_dict.keys())[:5],
                 "method": "lime",
                 "attribution_available": True,
             }
-
-        return self._unavailable("No LIME explanation was generated for this input.")
+        return self._unavailable("LIME returned no feature attributions for this input.")

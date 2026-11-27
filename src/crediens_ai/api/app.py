@@ -17,6 +17,7 @@ from src.crediens_ai.dashboard.app import DashboardApp
 from src.crediens_ai.industry.registry import IndustryRegistry
 from src.crediens_ai.models.artifacts import load_model_artifact
 from src.crediens_ai.project_scanner import ScanError, scan_uploads
+from src.crediens_ai.project_scanner.detection import category_options, detect_analysis_category
 from src.crediens_ai.project_scanner.scanner import ScanLimits
 from src.crediens_ai.reporting.reports import ReportBuilder
 from src.crediens_ai.risk.engine import RiskAssessmentEngine
@@ -60,6 +61,17 @@ class DemoAssessmentRequest(BaseModel):
             if value is not None and not isinstance(value, (str, int, float, bool)):
                 raise ValueError(f"{name} must be a simple string or number")
         return data
+
+
+class ProjectDemoAssessmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    data: Dict[str, Any] = Field(..., max_length=20)
+
+    @field_validator("data")
+    @classmethod
+    def validate_project_data(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+        return DemoAssessmentRequest.validate_demo_data(data)
 
 
 class ReviewDecisionRequest(BaseModel):
@@ -216,6 +228,93 @@ def _demo_recommendations(
     return actions
 
 
+def _public_assessment(
+    industry: str,
+    risk_type: str,
+    data: Dict[str, Any],
+    source_context: str = "SYNTHETIC_DEMO",
+) -> Dict[str, Any]:
+    result = engine.evaluate(
+        {"industry": industry, "risk_type": risk_type, "data": data},
+        persist_audit=False,
+    )
+    if result.get("status") == "INVALID_INPUT":
+        raise HTTPException(status_code=422, detail=result["errors"])
+
+    scoring_method = result["scoring_method"]
+    if scoring_method == "MODEL":
+        method_description = (
+            "A registered trained model produced this score. Any SHAP attribution below "
+            "describes the model output, not causation or real-world accuracy."
+        )
+    else:
+        method_description = (
+            "A rule-based heuristic produced this score; it is not a trained-model prediction. "
+            "Inputs are listed for transparency, not as causal feature attributions."
+        )
+
+    local_explanation = result["explainability"]["local"]
+    if local_explanation["attribution_available"]:
+        explanation = {
+            **local_explanation,
+            "status": "AVAILABLE",
+            "summary": local_explanation["notes"],
+            "limitation": "SHAP attribution is not evidence of causation or model accuracy.",
+        }
+    else:
+        explanation = {
+            "status": "LIMITED",
+            "attribution_available": False,
+            "summary": method_description,
+            "limitation": local_explanation["notes"],
+        }
+    recommendations = _demo_recommendations(
+        result["industry"],
+        result["risk_type"],
+        data,
+        result["decision"],
+    )
+    report = ReportBuilder.build_demo_json_report(
+        industry=result["industry"],
+        risk_type=result["risk_type"],
+        inputs=data,
+        risk_probability=result["risk_probability"],
+        risk_level=result["risk_level"],
+        decision=result["decision"],
+        scoring_method=scoring_method,
+        scoring_method_description=method_description,
+        timestamp=result["timestamp"],
+        recommendations=recommendations,
+        explanation=explanation,
+        source_context=source_context,
+    )
+    return {
+        "status": "SUCCESS",
+        "industry": result["industry"],
+        "risk_type": result["risk_type"],
+        "risk_probability": result["risk_probability"],
+        "risk_level": result["risk_level"],
+        "decision": result["decision"],
+        "scoring_method": scoring_method,
+        "method_description": method_description,
+        "input_factors": [
+            {"name": name, "value": value}
+            for name, value in data.items()
+        ],
+        "recommendation": recommendations[0],
+        "recommendations": recommendations,
+        "explanation": explanation,
+        "disclaimer": report["disclaimer"],
+        "automated_check_status": result["compliance_status"],
+        "timestamp": result["timestamp"],
+        "report": report,
+        "demo": True,
+        "persisted": False,
+        "confidence_status": "NOT_CALIBRATED",
+        "verification_status": "REQUIRES_HUMAN_VERIFICATION",
+    }
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     artifact_path = os.environ.get("CREDILENS_MODEL_ARTIFACT")
@@ -245,7 +344,10 @@ async def handle_request_validation_error(
     request: Request,
     error: RequestValidationError,
 ) -> JSONResponse:
-    if request.url.path != "/api/demo/assessments":
+    if request.url.path not in {
+        "/api/demo/assessments",
+        "/api/demo/project-assessments",
+    }:
         return await request_validation_exception_handler(request, error)
     safe_errors = [
         {key: value for key, value in item.items() if key != "input"}
@@ -262,7 +364,10 @@ async def limit_demo_request_size(
     request: Request,
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
-    if request.url.path == "/api/demo/assessments":
+    if request.url.path in {
+        "/api/demo/assessments",
+        "/api/demo/project-assessments",
+    }:
         content_length = request.headers.get("content-length")
         if content_length is None:
             return JSONResponse(status_code=411, content={"detail": "Content-Length is required"})
@@ -272,9 +377,11 @@ async def limit_demo_request_size(
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
         if payload_size > 16384:
             return JSONResponse(status_code=413, content={"detail": "Demo assessment payload exceeds 16 KB"})
-    elif request.url.path == "/api/v1/project-scan":
+    elif request.url.path in {"/api/v1/project-scan", "/api/demo/file-analysis"}:
+        is_public_demo = request.url.path == "/api/demo/file-analysis"
         try:
-            require_role("analyst")(request.headers.get("X-API-Key"))
+            if not is_public_demo:
+                require_role("analyst")(request.headers.get("X-API-Key"))
         except HTTPException as error:
             return JSONResponse(
                 status_code=error.status_code,
@@ -286,10 +393,16 @@ async def limit_demo_request_size(
             return JSONResponse(status_code=411, content={"detail": "Content-Length is required"})
         try:
             payload_size = int(content_length)
-            max_upload_size = ScanLimits.from_environment().max_upload_bytes
-        except (ValueError, ScanError):
+            max_upload_size = (
+                2 * 1024 * 1024
+                if is_public_demo
+                else ScanLimits.from_environment().max_upload_bytes
+            )
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
+        except ScanError:
             return JSONResponse(status_code=503, content={"detail": "Project scanner limits are not configured correctly"})
-        if payload_size > max_upload_size + 512 * 1024:
+        if payload_size > max_upload_size + 256 * 1024:
             return JSONResponse(status_code=413, content={"detail": "Project scan request exceeds the configured upload limit"})
     return await call_next(request)
 
@@ -344,87 +457,17 @@ def demo_modules() -> Dict[str, Any]:
 
 @app.post("/api/demo/assessments")
 def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
-    result = engine.evaluate(
-        {
-            "industry": payload.industry,
-            "risk_type": payload.risk_type,
-            "data": payload.data,
-        },
-        persist_audit=False,
-    )
-    if result.get("status") == "INVALID_INPUT":
-        raise HTTPException(status_code=422, detail=result["errors"])
+    return _public_assessment(payload.industry, payload.risk_type, payload.data)
 
-    scoring_method = result["scoring_method"]
-    if scoring_method == "MODEL":
-        method_description = (
-            "A registered trained model produced this score. Any SHAP attribution below "
-            "describes the model output, not causation or real-world accuracy."
-        )
-    else:
-        method_description = (
-            "A rule-based heuristic produced this score; it is not a trained-model prediction. "
-            "Inputs are listed for transparency, not as causal feature attributions."
-        )
 
-    local_explanation = result["explainability"]["local"]
-    if local_explanation["attribution_available"]:
-        explanation = {
-            **local_explanation,
-            "status": "AVAILABLE",
-            "summary": local_explanation["notes"],
-            "limitation": "SHAP attribution is not evidence of causation or model accuracy.",
-        }
-    else:
-        explanation = {
-            "status": "LIMITED",
-            "attribution_available": False,
-            "summary": method_description,
-            "limitation": local_explanation["notes"],
-        }
-    recommendations = _demo_recommendations(
-        result["industry"],
-        result["risk_type"],
+@app.post("/api/demo/project-assessments")
+def demo_project_assessment(payload: ProjectDemoAssessmentRequest) -> Dict[str, Any]:
+    return _public_assessment(
+        "IT",
+        "PROJECT",
         payload.data,
-        result["decision"],
+        source_context="UPLOADED_PROJECT_EVIDENCE",
     )
-    recommendation = recommendations[0]
-    report = ReportBuilder.build_demo_json_report(
-        industry=result["industry"],
-        risk_type=result["risk_type"],
-        inputs=payload.data,
-        risk_probability=result["risk_probability"],
-        risk_level=result["risk_level"],
-        decision=result["decision"],
-        scoring_method=scoring_method,
-        scoring_method_description=method_description,
-        timestamp=result["timestamp"],
-        recommendations=recommendations,
-        explanation=explanation,
-    )
-    return {
-        "status": "SUCCESS",
-        "industry": result["industry"],
-        "risk_type": result["risk_type"],
-        "risk_probability": result["risk_probability"],
-        "risk_level": result["risk_level"],
-        "decision": result["decision"],
-        "scoring_method": scoring_method,
-        "method_description": method_description,
-        "input_factors": [
-            {"name": name, "value": value}
-            for name, value in payload.data.items()
-        ],
-        "recommendation": recommendation,
-        "recommendations": recommendations,
-        "explanation": explanation,
-        "disclaimer": report["disclaimer"],
-        "automated_check_status": result["compliance_status"],
-        "timestamp": result["timestamp"],
-        "report": report,
-        "demo": True,
-        "persisted": False,
-    }
 
 
 async def _read_project_uploads(
@@ -469,6 +512,34 @@ async def project_scan(files: list[UploadFile] = File(...)) -> Dict[str, Any]:
     finally:
         for upload in files:
             await upload.close()
+    return {"status": "SUCCESS", "report": report}
+
+
+@app.post("/api/demo/file-analysis")
+async def public_file_analysis(files: list[UploadFile] = File(...)) -> Dict[str, Any]:
+    limits = ScanLimits(
+        max_upload_bytes=2 * 1024 * 1024,
+        max_file_bytes=1024 * 1024,
+        max_archive_member_bytes=512 * 1024,
+        max_archive_total_bytes=2 * 1024 * 1024,
+        max_files=3,
+        max_archive_entries=100,
+        max_archive_depth=8,
+        max_compression_ratio=50,
+        max_analysis_seconds=5,
+    )
+    try:
+        uploads = await _read_project_uploads(files, limits)
+        report = scan_uploads(uploads, limits)
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
+    report["public_demo_mode"] = True
+    report["data_source"] = "User-uploaded files; contents are not necessarily synthetic."
+    report["analysis_category"] = detect_analysis_category(report)
+    report["available_categories"] = category_options()
     return {"status": "SUCCESS", "report": report}
 
 
