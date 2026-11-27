@@ -23,11 +23,42 @@ class ExplainabilityAndFairnessTests(unittest.TestCase):
         self.assertIn("top_features", shap_result)
         self.assertIn("method", shap_result)
         self.assertTrue(shap_result["attribution_available"])
+        self.assertEqual(len(shap_result["feature_importance"]), len(X[0]))
         self.assertIn("feature_importance", lime_result)
         self.assertEqual(lime_result["method"], "lime")
         self.assertTrue(lime_result["attribution_available"])
         self.assertGreater(len(lime_result["feature_importance"]), 0)
         self.assertTrue(all(value != 0 for value in lime_result["feature_importance"].values()))
+
+    def test_local_shap_values_explain_the_model_probability(self):
+        X = [[1, 0], [0, 1], [1, 1], [0, 0], [2, 1], [1, 2]]
+        y = [0, 1, 1, 0, 1, 0]
+        model = RandomForestClassifier(n_estimators=20, random_state=42)
+        model.fit(X, y)
+
+        result = ExplanationEngine(model).shap_local([X[0]], ["left", "right"])
+
+        self.assertEqual(result["method"], "shap")
+        self.assertTrue(result["attribution_available"])
+        self.assertEqual(result["output_scale"], "positive_class_probability")
+        self.assertEqual(set(result["feature_contributions"]), {"left", "right"})
+        self.assertAlmostEqual(
+            result["baseline_value"] + sum(result["feature_contributions"].values()),
+            model.predict_proba([X[0]])[0, 1],
+        )
+
+    def test_missing_shap_reports_limitation_without_proxy_attributions(self):
+        model = RandomForestClassifier(n_estimators=5, random_state=42).fit(
+            [[0], [1], [2], [3]],
+            [0, 0, 1, 1],
+        )
+        with patch.object(explain, "shap", None):
+            result = ExplanationEngine(model).shap_local([[2]], ["signal"])
+
+        self.assertEqual(result["method"], "not_available")
+        self.assertFalse(result["attribution_available"])
+        self.assertEqual(result["feature_contributions"], {})
+        self.assertIn("SHAP dependency is unavailable", result["notes"])
 
     def test_missing_lime_does_not_fabricate_feature_attributions(self):
         class ProbabilityOnlyModel:
@@ -41,19 +72,22 @@ class ExplainabilityAndFairnessTests(unittest.TestCase):
         self.assertEqual(result["method"], "not_available")
         self.assertFalse(result["attribution_available"])
         self.assertEqual(result["feature_importance"], {})
+        self.assertEqual(result["feature_contributions"], {})
         self.assertEqual(result["top_features"], [])
-        self.assertIn("no feature contributions were generated", result["notes"])
+        self.assertIn("LIME dependency is unavailable", result["notes"])
 
-    def test_unavailable_explanations_are_labelled_as_input_magnitude_proxy(self):
+    def test_unavailable_explanations_do_not_create_proxy_attributions(self):
         explanation = ExplanationEngine(None)
 
         global_result = explanation.shap_global([[5, 1]])
         local_result = explanation.lime_local([[5, 1]], [1])
 
-        self.assertEqual(global_result["method"], "input_magnitude_proxy")
+        self.assertEqual(global_result["method"], "not_available")
         self.assertFalse(global_result["attribution_available"])
-        self.assertEqual(local_result["method"], "input_magnitude_proxy")
+        self.assertEqual(global_result["feature_importance"], {})
+        self.assertEqual(local_result["method"], "not_available")
         self.assertFalse(local_result["attribution_available"])
+        self.assertEqual(local_result["feature_importance"], {})
 
     def test_fairness_metrics_detect_group_gap(self):
         protected = ["A", "A", "B", "B", "A", "B"]

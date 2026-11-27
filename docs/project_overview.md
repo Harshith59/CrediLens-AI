@@ -8,7 +8,7 @@ CrediLens AI is a multi-industry explainable risk assessment platform designed t
 
 - Data layer: dataset creation and preprocessing support
 - Model layer: tabular training and validation pipeline
-- Explainability layer: SHAP and LIME-style feature sensitivity summaries
+- Explainability layer: SHAP/LIME attributions only when a compatible fitted model and the required feature/reference data are available; otherwise an explicit limitation
 - Risk layer: probability scoring, policy bands, and review decisions
 - Governance layer: compliance checks and evidence tracking
 - API layer: REST endpoints for prediction, explainability, and audit queries
@@ -26,4 +26,4 @@ CrediLens AI is a multi-industry explainable risk assessment platform designed t
 
 ## Platform status
 
-This repository is a functional starter implementation aligned to the blueprint. It provides a working foundation for further expansion into production governance, data ingestion, drift detection, model registry workflows, and richer enterprise dashboards.
+This repository is a functional starter implementation aligned to the blueprint. Its scores and manufacturing-equipment formula are demonstration logic, not evidence of real-world predictive accuracy. SHAP values are displayed only when they add up to the reported model probability; input magnitudes are never presented as attributions. It provides a working foundation for further expansion into production governance, durable database storage, data ingestion, drift detection, model registry workflows, and richer enterprise dashboards.

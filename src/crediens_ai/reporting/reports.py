@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from html import escape
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
@@ -23,7 +23,7 @@ class ReportBuilder:
         scoring_method: str,
         scoring_method_description: str,
         timestamp: str,
-        recommendation: str,
+        recommendations: List[str],
         explanation: Dict[str, Any],
     ) -> Dict[str, Any]:
         return {
@@ -43,7 +43,7 @@ class ReportBuilder:
             "timestamp": timestamp,
             "inputs": dict(inputs),
             "explanation": dict(explanation),
-            "recommendations": [recommendation],
+            "recommendations": list(recommendations),
         }
 
     @staticmethod

@@ -114,6 +114,54 @@ class RiskPlatformTests(unittest.TestCase):
         for result in (cybersecurity, supply_chain, fraud):
             self.assertEqual(result["status"], "SUCCESS")
             self.assertEqual(result["scoring_method"], "HEURISTIC")
+            self.assertFalse(result["explainability"]["local"]["attribution_available"])
+            self.assertEqual(result["explainability"]["local"]["feature_contributions"], {})
+            self.assertIn("rule-based heuristic", result["explainability"]["local"]["notes"])
+            self.assertEqual(result["top_factors"], [])
+            self.assertEqual(result["evidence"]["factors"], [])
+            self.assertIsNone(result["evidence"]["confidence"])
+            self.assertEqual(result["evidence"]["confidence_status"], "NOT_CALIBRATED")
+
+    def test_registered_tree_model_returns_probability_consistent_local_shap(self):
+            model = RandomForestClassifier(n_estimators=20, random_state=42)
+            model.fit(
+                pd.DataFrame({"team_size": [0, 10, 20, 30]}),
+                [0, 0, 1, 1],
+            )
+            self.engine.register_model(
+                industry="IT",
+                risk_type="PROJECT",
+                model_version="project-risk-v1",
+                model=model,
+                feature_columns=["team_size"],
+            )
+            payload = {
+                "industry": "IT",
+                "risk_type": "PROJECT",
+                "data": {
+                    "team_size": 12,
+                    "bug_count": 45,
+                    "critical_bugs": 8,
+                    "pending_tasks": 28,
+                    "test_coverage": 61,
+                    "technical_debt": "High",
+                },
+            }
+
+            result = self.engine.evaluate(payload, persist_audit=False)
+            local = result["explainability"]["local"]
+
+            self.assertEqual(result["scoring_method"], "MODEL")
+            self.assertEqual(local["method"], "shap")
+            self.assertTrue(local["attribution_available"])
+            self.assertEqual(set(local["feature_contributions"]), {"team_size"})
+            self.assertAlmostEqual(
+                local["baseline_value"] + sum(local["feature_contributions"].values()),
+                result["risk_probability"],
+            )
+            self.assertEqual(result["top_factors"], ["team_size"])
+            self.assertEqual(result["evidence"]["factors"][0]["contribution"], local["feature_contributions"]["team_size"])
+            self.assertFalse(result["explainability"]["global"]["attribution_available"])
             self.assertGreater(result["risk_probability"], 0)
 
     def test_input_schema_rejects_missing_unknown_and_invalid_values(self):
@@ -177,6 +225,41 @@ class RiskPlatformTests(unittest.TestCase):
         self.assertEqual(self.engine._assign_risk_band(0.2001, bands), "MEDIUM")
         self.assertEqual(self.engine._assign_risk_band(0.5, bands), "MEDIUM")
         self.assertEqual(self.engine._assign_risk_band(0.5001, bands), "HIGH")
+
+    def test_policy_decision_boundaries_are_inclusive_and_consistent(self):
+        module = self.engine.resolve_module("IT", "PROJECT")
+
+        self.assertEqual(self.engine._determine_policy(0.3999, module), "APPROVE")
+        self.assertEqual(self.engine._determine_policy(0.4, module), "MONITOR")
+        self.assertEqual(self.engine._determine_policy(0.5499, module), "MONITOR")
+        self.assertEqual(self.engine._determine_policy(0.55, module), "HUMAN_REVIEW")
+
+    def test_repeated_demo_assessments_are_stable_without_audit_writes(self):
+        payload = {
+            "industry": "IT",
+            "risk_type": "PROJECT",
+            "data": {
+                "team_size": 12,
+                "bug_count": 45,
+                "critical_bugs": 8,
+                "pending_tasks": 28,
+                "test_coverage": 61,
+                "technical_debt": "High",
+            },
+        }
+        records_before = self.engine.audit_store.count()
+
+        first = self.engine.evaluate(payload, persist_audit=False)
+        second = self.engine.evaluate(payload, persist_audit=False)
+
+        self.assertEqual(first["risk_probability"], second["risk_probability"])
+        self.assertEqual(first["risk_level"], second["risk_level"])
+        self.assertEqual(first["decision"], second["decision"])
+        self.assertEqual(first["report"]["risk_probability"], first["risk_probability"])
+        self.assertEqual(first["report"]["risk_level"], first["risk_level"])
+        self.assertEqual(first["report"]["decision"], first["decision"])
+        self.assertNotEqual(first["audit_id"], second["audit_id"])
+        self.assertEqual(self.engine.audit_store.count(), records_before)
 
     def test_invalid_input_rejected(self):
         result = self.engine.evaluate({"industry": "IT"})

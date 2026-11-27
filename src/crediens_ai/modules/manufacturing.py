@@ -19,9 +19,9 @@ class ManufacturingRiskModule:
 
     @staticmethod
     def risk_band(probability: float) -> str:
-        if probability >= 0.51:
+        if probability > 0.5:
             return "HIGH"
-        if probability >= 0.21:
+        if probability > 0.2:
             return "MEDIUM"
         return "LOW"
 

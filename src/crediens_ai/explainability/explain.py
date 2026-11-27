@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Sequence
 
 import numpy as np
@@ -74,66 +75,197 @@ class ExplanationEngine:
             matrix.append(converted)
         return np.asarray(matrix, dtype=float)
 
+    @staticmethod
+    def _unavailable(note: str) -> Dict[str, Any]:
+        return {
+            "feature_importance": {},
+            "feature_contributions": {},
+            "top_features": [],
+            "method": "not_available",
+            "attribution_available": False,
+            "notes": note,
+        }
+
     def shap_global(self, X: Sequence[Sequence[float]]) -> Dict[str, Any]:
         feature_names = self._feature_names(X)
-        array = self._prepare_numeric_matrix(X)
-        if array.size == 0:
-            feature_importance = {name: 0.0 for name in feature_names}
-            method = "not_available"
-            attribution_available = False
-        elif self.model is None:
-            feature_importance = {
-                feature_names[idx]: float(np.abs(array[:, idx]).mean())
-                for idx in range(array.shape[1])
-            }
-            method = "input_magnitude_proxy"
-            attribution_available = False
-        elif shap is not None:
-            explainer = shap.Explainer(self.model, array)
-            values = explainer(array)
-            if hasattr(values, "values"):
-                importances = np.abs(values.values)
-                if importances.ndim > 1:
-                    importances = importances.mean(axis=tuple(range(1, importances.ndim)))
+        if self.model is None:
+            return self._unavailable("A fitted model is required for SHAP attribution.")
+        if shap is None:
+            return self._unavailable("The optional SHAP dependency is unavailable.")
+        if len(X) < 2:
+            return self._unavailable(
+                "Global SHAP attribution requires multiple representative reference rows."
+            )
+
+        if len(X) == 0:
+            return self._unavailable("No feature rows were supplied for SHAP attribution.")
+        reference_rows = X if hasattr(X, "columns") else np.asarray(X)
+        try:
+            values = shap.Explainer(
+                self.model,
+                reference_rows,
+                feature_names=feature_names,
+            )(reference_rows)
+            raw_values = values.values if hasattr(values, "values") else values
+            if isinstance(raw_values, list):
+                raw_values = np.stack([np.asarray(item) for item in raw_values], axis=-1)
+            absolute_values = np.abs(np.asarray(raw_values, dtype=float))
+            if absolute_values.ndim == 1:
+                importances = absolute_values
             else:
-                importances = np.abs(np.asarray(values))
-                if importances.ndim > 1:
-                    importances = importances.mean(axis=tuple(range(1, importances.ndim)))
-            feature_importance = {name: float(score) for name, score in zip(feature_names, importances)}
-            method = "shap"
-            attribution_available = True
-        else:
-            if hasattr(self.model, "feature_importances_"):
-                feature_importance = {name: float(score) for name, score in zip(feature_names, self.model.feature_importances_)}
-                method = "model_feature_importance"
-                attribution_available = False
-            else:
-                feature_importance = {name: 0.0 for name in feature_names}
-                method = "not_available"
-                attribution_available = False
+                feature_axis = 1
+                reduction_axes = tuple(
+                    axis for axis in range(absolute_values.ndim)
+                    if axis != feature_axis
+                )
+                importances = absolute_values.mean(axis=reduction_axes)
+        except (AttributeError, NotImplementedError, TypeError, ValueError) as error:
+            return self._unavailable(
+                f"SHAP could not explain this model and reference data ({type(error).__name__})."
+            )
+
+        feature_importance = {
+            name: float(score)
+            for name, score in zip(feature_names, importances)
+        }
         sorted_importance = sorted(feature_importance.items(), key=lambda item: item[1], reverse=True)
         return {
             "feature_importance": dict(sorted_importance),
             "top_features": [name for name, _ in sorted_importance[: min(5, len(sorted_importance))]],
-            "method": method,
-            "attribution_available": attribution_available,
+            "method": "shap",
+            "attribution_available": True,
+            "notes": "Mean absolute SHAP values across the supplied reference rows.",
+        }
+
+    def shap_local(
+        self,
+        X: Sequence[Sequence[float]],
+        feature_names: Sequence[str] | None = None,
+    ) -> Dict[str, Any]:
+        names = list(feature_names) if feature_names is not None else self._feature_names(X)
+        if self.model is None:
+            return self._unavailable(
+                "A fitted model is required; heuristic input magnitudes are not feature attributions."
+            )
+        if shap is None:
+            return self._unavailable("The optional SHAP dependency is unavailable.")
+        if len(X) != 1:
+            return self._unavailable(
+                "Local SHAP attribution requires exactly one assessment row."
+            )
+
+        model_input = X if hasattr(X, "columns") else np.asarray(X)
+        try:
+            explainer = shap.TreeExplainer(
+                self.model,
+                feature_perturbation="tree_path_dependent",
+            )
+            explanation = explainer(model_input)
+            raw_values = explanation.values if hasattr(explanation, "values") else explanation
+            base_values = (
+                explanation.base_values
+                if hasattr(explanation, "base_values")
+                else explainer.expected_value
+            )
+            classes = list(getattr(self.model, "classes_", [0, 1]))
+            positive_class_index = classes.index(1) if 1 in classes else min(1, len(classes) - 1)
+
+            if isinstance(raw_values, list):
+                class_values = np.asarray(raw_values[positive_class_index], dtype=float)
+                contributions = class_values[0] if class_values.ndim > 1 else class_values
+            else:
+                values_array = np.asarray(raw_values, dtype=float)
+                if values_array.ndim == 3:
+                    contributions = values_array[0, :, positive_class_index]
+                elif values_array.ndim == 2:
+                    contributions = values_array[0]
+                else:
+                    return self._unavailable(
+                        "SHAP returned an unsupported local attribution shape."
+                    )
+
+            base_array = np.asarray(base_values, dtype=float)
+            if base_array.ndim >= 2:
+                baseline = float(base_array.reshape(-1, base_array.shape[-1])[0, positive_class_index])
+            elif base_array.ndim == 1 and base_array.size > 1:
+                baseline = float(base_array[positive_class_index])
+            else:
+                baseline = float(base_array.reshape(-1)[0])
+
+            probabilities = np.asarray(self.model.predict_proba(model_input), dtype=float)
+            output_probability = float(probabilities[0, positive_class_index])
+        except (AttributeError, IndexError, NotImplementedError, TypeError, ValueError) as error:
+            return self._unavailable(
+                f"Local SHAP attribution is unsupported for this model ({type(error).__name__})."
+            )
+
+        if len(names) != len(contributions):
+            return self._unavailable(
+                "The supplied feature names do not match the SHAP attribution shape."
+            )
+        if not math.isclose(
+            baseline + float(np.sum(contributions)),
+            output_probability,
+            rel_tol=1e-4,
+            abs_tol=1e-4,
+        ):
+            return self._unavailable(
+                "This model's SHAP output does not add up to its reported probability; "
+                "no probability attribution is shown."
+            )
+
+        signed_contributions = {
+            name: float(value)
+            for name, value in zip(names, contributions)
+        }
+        sorted_contributions = sorted(
+            signed_contributions.items(),
+            key=lambda item: abs(item[1]),
+            reverse=True,
+        )
+        return {
+            "feature_importance": {
+                name: abs(value) for name, value in sorted_contributions
+            },
+            "feature_contributions": dict(sorted_contributions),
+            "top_features": [
+                name for name, _ in sorted_contributions[: min(5, len(sorted_contributions))]
+            ],
+            "method": "shap",
+            "attribution_available": True,
+            "baseline_value": baseline,
+            "output_value": output_probability,
+            "output_scale": "positive_class_probability",
+            "notes": (
+                "Local SHAP values sum from the expected model probability to this "
+                "assessment's positive-class probability."
+            ),
         }
 
     def lime_local(self, X: Sequence[Sequence[float]], y: Sequence[int]) -> Dict[str, Any]:
         feature_names = self._feature_names(X)
-        array = self._prepare_numeric_matrix(X)
         if self.model is None:
-            row = array[0] if len(array) > 0 else np.zeros(len(feature_names))
-            feature_importance = {name: float(abs(value)) for name, value in zip(feature_names, row)}
-            sorted_importance = sorted(feature_importance.items(), key=lambda item: item[1], reverse=True)
-            return {
-                "feature_importance": dict(sorted_importance),
-                "top_features": [name for name, _ in sorted_importance[: min(5, len(sorted_importance))]],
-                "method": "input_magnitude_proxy",
-                "attribution_available": False,
-            }
+            return self._unavailable(
+                "A fitted model is required; input magnitudes are not LIME attributions."
+            )
+        if lime_tabular is None:
+            return self._unavailable("The optional LIME dependency is unavailable.")
+        if len(X) < 2:
+            return self._unavailable(
+                "LIME requires representative reference rows in addition to the assessment row."
+            )
+        raw_rows = X.to_numpy(dtype=object) if hasattr(X, "to_numpy") else np.asarray(X, dtype=object)
+        if any(
+            isinstance(value, bool) or not isinstance(value, (int, float, np.number))
+            for row in raw_rows
+            for value in row
+        ):
+            return self._unavailable(
+                "LIME requires numeric reference data encoded in the same way as the fitted model."
+            )
 
-        if lime_tabular is not None and len(array) > 0:
+        array = self._prepare_numeric_matrix(X)
+        if len(array) > 0:
             explainer = lime_tabular.LimeTabularExplainer(
                 array,
                 feature_names=feature_names,
@@ -151,22 +283,4 @@ class ExplanationEngine:
                 "attribution_available": True,
             }
 
-        if hasattr(self.model, "feature_importances_"):
-            importances = dict(zip(feature_names, self.model.feature_importances_))
-            method = "model_feature_importance"
-        else:
-            importances = {}
-            method = "not_available"
-        sorted_importance = sorted(importances.items(), key=lambda item: item[1], reverse=True)
-        return {
-            "feature_importance": dict(sorted_importance),
-            "top_features": [name for name, _ in sorted_importance[: min(5, len(sorted_importance))]],
-            "method": method,
-            "attribution_available": False,
-            "notes": (
-                "LIME is unavailable and this model provides no feature-importance values; "
-                "no feature contributions were generated."
-                if method == "not_available"
-                else "Global model feature importance is not a local LIME attribution."
-            ),
-        }
+        return self._unavailable("No LIME explanation was generated for this input.")

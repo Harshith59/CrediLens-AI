@@ -59,6 +59,12 @@ DEFAULT_MODULE_CONFIGS = {
             model_version="equipment-risk-v1",
             features=["machine_age", "vibration", "temperature", "maintenance_history", "operating_hours"],
             categorical_features={"maintenance_history": ["Current", "Late", "Overdue"]},
+            numeric_bounds={
+                "machine_age": (0, None),
+                "vibration": (0, None),
+                "temperature": (0, None),
+                "operating_hours": (0, None),
+            },
             policy_bands={"LOW": (0.0, 0.2), "MEDIUM": (0.2, 0.5), "HIGH": (0.5, 1.0)},
         ),
         "SUPPLY_CHAIN": RiskModuleConfig(

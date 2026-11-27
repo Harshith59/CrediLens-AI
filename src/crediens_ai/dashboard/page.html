@@ -51,10 +51,23 @@
     .result-metric { padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; }
     .result-metric .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
     .result-metric strong { display: block; margin-top: 5px; font-size: 20px; }
+    .risk-score-panel { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfd; }
+    .risk-score-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .risk-score-heading strong { font-size: 22px; }
+    .risk-gauge { height: 14px; margin: 12px 0 5px; overflow: hidden; border: 1px solid #c7d3da; border-radius: 999px; background: #eaf0f3; }
+    .risk-gauge-fill { height: 100%; border-radius: inherit; background: var(--green); transition: width .25s ease; }
+    .risk-gauge-fill.medium { background: var(--amber); }
+    .risk-gauge-fill.high { background: var(--red); }
+    .risk-gauge-scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+    .result-detail { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
     .result-explanation { margin-top: 12px; padding: 12px; border-left: 3px solid var(--blue); background: #f3f8fa; font-size: 13px; line-height: 1.5; }
     .factor-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; padding: 0; list-style: none; }
     .factor-list li { padding: 8px 10px; border-radius: 6px; background: #f2f6f8; font-size: 12px; }
     .factor-list strong { display: block; margin-top: 3px; }
+    .recommendation-list { margin: 7px 0 0; padding-left: 21px; color: var(--ink); font-size: 13px; line-height: 1.5; }
+    .attribution-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; padding: 0; list-style: none; }
+    .attribution-list li { padding: 8px 10px; border-radius: 6px; background: #eef5f8; font-size: 12px; }
+    .attribution-list strong { display: block; margin-top: 3px; font-variant-numeric: tabular-nums; }
     .result-caveat { color: var(--muted); font-size: 11px; }
     .spinner { display: inline-block; width: 14px; height: 14px; margin-right: 6px; border: 2px solid #9db7c4; border-top-color: var(--blue); border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -2px; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -90,6 +103,10 @@
     .module-tag { border: 0; border-radius: 5px; padding: 5px 8px; background: #eaf1f5; color: var(--navy); font-size: 11px; font-weight: 600; cursor: pointer; }
     .module-tag:hover, .module-tag:focus-visible { background: #d8e9f0; outline: 2px solid var(--blue); outline-offset: 2px; }
     .empty-state { padding: 16px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 13px; }
+    .scan-metric-table input, .scan-metric-table select { min-width: 120px; }
+    .scan-finding { padding: 11px 13px; margin: 8px 0; border: 1px solid var(--line); border-radius: 7px; background: #fbfcfd; }
+    .scan-finding strong { display: block; }
+    .scan-finding p { margin: 5px 0; font-size: 13px; }
     .error { color: var(--red); white-space: pre-wrap; }
     .success { color: var(--green); }
     pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f4f7f9; padding: 12px; border-radius: 6px; font-size: 12px; }
@@ -136,6 +153,7 @@
     <nav class="tabs" role="tablist" aria-label="Dashboard">
       <button class="tab" role="tab" aria-selected="true" data-panel="overview">Overview</button>
       <button class="tab" role="tab" aria-selected="false" data-panel="assessment">Try an assessment</button>
+      <button class="tab" role="tab" aria-selected="false" data-panel="project-scanner">Project Scanner</button>
       <button class="tab" role="tab" aria-selected="false" data-panel="audit" disabled>Audit &amp; compliance</button>
       <button class="tab" role="tab" aria-selected="false" data-panel="models" disabled>Models &amp; configuration</button>
     </nav>
@@ -174,6 +192,24 @@
           </div>
         </form>
         <div id="assessment-result" aria-live="polite" aria-atomic="true"></div>
+      </div>
+    </section>
+    <section id="project-scanner" class="panel">
+      <div class="section">
+        <h2>Project Scanner</h2>
+        <p class="notice">Inspect a software project using non-executing, local evidence checks. Uploads are held temporarily for analysis and are not stored in audit history. Use only projects you are authorized to share.</p>
+        <p class="notice">Supported uploads: ZIP, PDF, DOCX, TXT, Markdown, CSV. Default limits: 8 MiB combined, 4 MiB per file, 300 archive entries, and 2 MiB per archive member. ZIP files are inspected without extracting to disk. PDF OCR and dependency vulnerability databases are not configured.</p>
+        <p id="scanner-access-status" class="notice" role="status">Connect with an analyst API key in Staff workspace access to scan.</p>
+        <form id="project-scan-form">
+          <label for="project-scan-files">Project files
+            <input id="project-scan-files" type="file" accept=".zip,.pdf,.docx,.txt,.md,.markdown,.csv" multiple required>
+          </label>
+          <div class="actions">
+            <button id="project-scan-submit" class="primary" type="submit" disabled>Scan project</button>
+          </div>
+        </form>
+        <div id="project-scan-status" class="notice" aria-live="polite"></div>
+        <div id="project-scan-result" aria-live="polite"></div>
       </div>
     </section>
     <section id="audit" class="panel">
@@ -218,6 +254,8 @@
     let modules = {};
     let currentAssessment = null;
     let workspaceApiKey = "";
+    let projectScanReport = null;
+    let projectScanMetrics = null;
 
     async function api(path, options = {}) {
       const headers = { ...(options.headers || {}) };
@@ -301,7 +339,7 @@
         const row = document.createElement("tr");
         cell(row, record.timestamp);
         cell(row, `${record.industry} / ${record.risk_type}`);
-        cell(row, Number(record.risk_probability).toFixed(3));
+        cell(row, String(record.risk_probability));
         const level = document.createElement("td");
         level.appendChild(badge(record.risk_level));
         row.appendChild(level);
@@ -611,11 +649,15 @@
         });
         document.getElementById("run-protected").hidden = false;
         document.getElementById("close-workspace").hidden = false;
+        document.getElementById("project-scan-submit").disabled = false;
+        setText(document.getElementById("scanner-access-status"), "Analyst workspace connected. Scans and reports are limited to this authorized browser session.");
         statusText.textContent = "Connected";
         statusText.className = "success workspace-status";
       } catch (error) {
         workspaceApiKey = "";
         apiKeyInput.value = "";
+        document.getElementById("project-scan-submit").disabled = true;
+        setText(document.getElementById("scanner-access-status"), "Connect with an analyst API key in Staff workspace access to scan.");
         statusText.textContent = "Connection failed";
         statusText.className = "error workspace-status";
         showWorkspaceError(error);
@@ -666,8 +708,11 @@
       setText(title, `Assessment result · ${result.industry} / ${result.risk_type}`);
       const metrics = document.createElement("div");
       metrics.className = "result-grid";
+      const scoreText = new Intl.NumberFormat(undefined, {
+        style: "percent",
+        maximumFractionDigits: 1
+      }).format(result.risk_probability);
       [
-        ["Risk score", new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 }).format(result.risk_probability)],
         ["Risk category", result.risk_level],
         ["Policy outcome", result.decision],
         ["Scoring method", result.scoring_method === "MODEL" ? "Trained model" : "Rule-based heuristic"]
@@ -682,16 +727,61 @@
         metric.append(caption, content);
         metrics.appendChild(metric);
       });
+      const scorePanel = document.createElement("div");
+      scorePanel.className = "risk-score-panel";
+      const scoreHeading = document.createElement("div");
+      scoreHeading.className = "risk-score-heading";
+      const gaugeLabel = document.createElement("strong");
+      setText(gaugeLabel, "Risk score");
+      const gaugeValue = document.createElement("strong");
+      setText(gaugeValue, scoreText);
+      scoreHeading.append(gaugeLabel, gaugeValue);
+      const gauge = document.createElement("div");
+      gauge.className = "risk-gauge";
+      gauge.setAttribute("role", "meter");
+      gauge.setAttribute("aria-label", "Backend risk score");
+      gauge.setAttribute("aria-valuemin", "0");
+      gauge.setAttribute("aria-valuemax", "1");
+      gauge.setAttribute("aria-valuenow", String(result.risk_probability));
+      gauge.setAttribute("aria-valuetext", `${scoreText}, ${result.risk_level} risk`);
+      const gaugeFill = document.createElement("div");
+      gaugeFill.className = `risk-gauge-fill ${String(result.risk_level).toLowerCase()}`;
+      gaugeFill.style.width = `${result.risk_probability * 100}%`;
+      gauge.appendChild(gaugeFill);
+      const gaugeScale = document.createElement("div");
+      gaugeScale.className = "risk-gauge-scale";
+      const scaleMinimum = document.createElement("span");
+      setText(scaleMinimum, "0");
+      const scaleMaximum = document.createElement("span");
+      setText(scaleMaximum, "1");
+      gaugeScale.append(scaleMinimum, scaleMaximum);
+      const exactScore = document.createElement("p");
+      exactScore.className = "result-detail";
+      setText(exactScore, `Exact backend value (JSON risk_probability): ${String(result.risk_probability)}. Category and decision are returned by the selected module's backend policy.`);
+      scorePanel.append(scoreHeading, gauge, gaugeScale, exactScore);
       const explanation = document.createElement("div");
       explanation.className = "result-explanation";
       setText(explanation, result.method_description || "This score is the actual output returned by the assessment engine.");
-      const nextStep = document.createElement("p");
+      const recommendations = Array.isArray(result.recommendations) && result.recommendations.length
+        ? result.recommendations
+        : [result.recommendation || recommendationFor(result.decision)];
+      const nextStep = document.createElement("div");
       nextStep.className = "notice";
       const nextStepLabel = document.createElement("strong");
-      setText(nextStepLabel, "Suggested next step: ");
-      nextStep.append(nextStepLabel, document.createTextNode(result.recommendation || recommendationFor(result.decision)));
+      setText(nextStepLabel, "Suggested next steps");
+      const recommendationList = document.createElement("ul");
+      recommendationList.className = "recommendation-list";
+      recommendations.forEach((recommendation) => {
+        const item = document.createElement("li");
+        setText(item, recommendation);
+        recommendationList.appendChild(item);
+      });
+      nextStep.append(nextStepLabel, recommendationList);
       const factorsHeading = document.createElement("h3");
-      setText(factorsHeading, "Assessment inputs used");
+      setText(factorsHeading, "Risk factors supplied to the assessment");
+      const factorNote = document.createElement("p");
+      factorNote.className = "result-detail";
+      setText(factorNote, "Values below were submitted to the backend scorer. They are listed as inputs, not ranked by influence.");
       const factorList = document.createElement("ul");
       factorList.className = "factor-list";
       (result.input_factors || []).forEach((factor) => {
@@ -702,6 +792,41 @@
         item.appendChild(value);
         factorList.appendChild(item);
       });
+      const explanationData = result.explanation
+        || (result.report && result.report.explanation)
+        || (result.explainability && result.explainability.local);
+      const attributionSection = document.createElement("section");
+      if (
+        explanationData
+        && explanationData.attribution_available
+        && explanationData.method === "shap"
+        && explanationData.output_scale === "positive_class_probability"
+      ) {
+        const attributionHeading = document.createElement("h3");
+        setText(attributionHeading, "Local SHAP attribution");
+        const attributionNote = document.createElement("p");
+        attributionNote.className = "result-detail";
+        setText(attributionNote, "Signed contributions to the model's positive-class probability; positive raises it and negative lowers it. This is not causal evidence.");
+        const attributionList = document.createElement("ul");
+        attributionList.className = "attribution-list";
+        Object.entries(explanationData.feature_contributions || {}).forEach(([name, contribution]) => {
+          const item = document.createElement("li");
+          setText(item, name.replaceAll("_", " "));
+          const value = document.createElement("strong");
+          setText(value, new Intl.NumberFormat(undefined, {
+            signDisplay: "always",
+            maximumFractionDigits: 4
+          }).format(contribution));
+          item.appendChild(value);
+          attributionList.appendChild(item);
+        });
+        attributionSection.append(attributionHeading, attributionNote, attributionList);
+      } else if (explanationData && explanationData.limitation) {
+        const attributionLimitation = document.createElement("p");
+        attributionLimitation.className = "result-caveat";
+        setText(attributionLimitation, `Feature attribution unavailable: ${explanationData.limitation}`);
+        attributionSection.appendChild(attributionLimitation);
+      }
       const caveat = document.createElement("p");
       caveat.className = "result-caveat";
       setText(caveat, `Automated checks: ${result.automated_check_status || "not available"}. These internal checks are not legal certification. Demonstration results must not be used for real decisions.`);
@@ -722,7 +847,337 @@
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
-      target.append(title, metrics, explanation, nextStep, factorsHeading, factorList, caveat, download);
+      target.append(
+        title,
+        metrics,
+        scorePanel,
+        explanation,
+        nextStep,
+        factorsHeading,
+        factorNote,
+        factorList,
+        attributionSection,
+        caveat,
+        download
+      );
+    }
+
+    function downloadProjectScanReport() {
+      if (!projectScanReport) return;
+      const blob = new Blob([JSON.stringify(projectScanReport, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `credilens-project-scan-${projectScanReport.scan_id}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function renderProjectScan(report) {
+      projectScanReport = report;
+      projectScanMetrics = JSON.parse(JSON.stringify(report.metrics));
+      const target = document.getElementById("project-scan-result");
+      target.replaceChildren();
+
+      const summary = document.createElement("div");
+      summary.className = "result-explanation";
+      setText(summary, `Scan ${report.scan_id} · ${report.project_type.join(", ")} · ${report.files_analyzed.length} analyzed file(s) · ${report.files_skipped.length} skipped file(s) · ${report.languages.join(", ") || "language not detected"} · test execution ${report.tests.execution_status.toLowerCase()} (${report.tests.files_detected.length} test file(s) detected). Evidence may be incomplete; verify it before use.`);
+      target.appendChild(summary);
+
+      const factsHeading = document.createElement("h3");
+      setText(factsHeading, `Explicitly documented facts (${report.documented_facts.length})`);
+      target.appendChild(factsHeading);
+      if (report.documented_facts.length) {
+        report.documented_facts.forEach((fact) => {
+          const item = document.createElement("article");
+          item.className = "scan-finding";
+          const title = document.createElement("strong");
+          setText(title, fact.fact_type.replaceAll("_", " "));
+          const value = document.createElement("p");
+          setText(value, fact.value);
+          const source = document.createElement("p");
+          source.className = "result-detail";
+          setText(source, `${fact.source_file} · ${fact.source_location} · ${fact.validation_status}`);
+          item.append(title, value, source);
+          target.appendChild(item);
+        });
+      } else {
+        const none = document.createElement("p");
+        none.className = "notice";
+        setText(none, "No explicitly labelled project facts were extracted.");
+        target.appendChild(none);
+      }
+
+      const metricsHeading = document.createElement("h3");
+      setText(metricsHeading, "Extracted IT / PROJECT metrics");
+      const metricsNote = document.createElement("p");
+      metricsNote.className = "notice";
+      setText(metricsNote, "Unknown or conflicting values stay blank. Complete or correct the values before assessment; edits are labelled as manually supplied in the report. TODO comments are not converted into pending tasks.");
+      const metricsTable = document.createElement("div");
+      metricsTable.className = "table-wrap";
+      const table = document.createElement("table");
+      table.className = "scan-metric-table";
+      const header = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      ["Metric", "Evidence value", "Source / validation"].forEach((label) => {
+        const cell = document.createElement("th");
+        setText(cell, label);
+        headerRow.appendChild(cell);
+      });
+      header.appendChild(headerRow);
+      const body = document.createElement("tbody");
+      const numericMetrics = new Set(["team_size", "bug_count", "critical_bugs", "pending_tasks", "test_coverage"]);
+      Object.entries(projectScanMetrics).forEach(([name, metric]) => {
+        const row = document.createElement("tr");
+        const labelCell = document.createElement("th");
+        setText(labelCell, name.replaceAll("_", " "));
+        const valueCell = document.createElement("td");
+        const input = document.createElement(numericMetrics.has(name) ? "input" : "select");
+        input.id = `scanned-metric-${name}`;
+        input.dataset.metricName = name;
+        if (numericMetrics.has(name)) {
+          input.type = "number";
+          input.min = "0";
+          input.step = name === "test_coverage" ? "any" : "1";
+          if (name === "test_coverage") input.max = "100";
+          input.value = metric.value === null ? "" : String(metric.value);
+        } else {
+          const empty = document.createElement("option");
+          empty.value = "";
+          setText(empty, "Select value");
+          input.appendChild(empty);
+          ["Low", "Medium", "High", "Critical"].forEach((value) => {
+            const option = document.createElement("option");
+            option.value = value;
+            setText(option, value);
+            input.appendChild(option);
+          });
+          input.value = metric.value || "";
+        }
+        input.required = true;
+        input.dataset.initialValue = metric.value === null ? "" : String(metric.value);
+        valueCell.appendChild(input);
+        const sourceCell = document.createElement("td");
+        const sources = metric.evidence.map((item) => `${item.source_file} (${item.source_location}; ${item.extraction_method})`);
+        setText(sourceCell, `${metric.status}${sources.length ? ` · ${sources.join("; ")}` : " · no reliable evidence found"}`);
+        row.append(labelCell, valueCell, sourceCell);
+        body.appendChild(row);
+      });
+      table.append(header, body);
+      metricsTable.appendChild(table);
+
+      const assessButton = document.createElement("button");
+      assessButton.className = "primary";
+      assessButton.type = "button";
+      assessButton.disabled = !workspaceApiKey;
+      setText(assessButton, "Run IT / PROJECT assessment with these values");
+      assessButton.addEventListener("click", runScannedAssessment);
+      const reportButton = document.createElement("button");
+      reportButton.className = "secondary";
+      reportButton.type = "button";
+      setText(reportButton, "Download scan JSON");
+      reportButton.addEventListener("click", downloadProjectScanReport);
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      actions.append(assessButton, reportButton);
+      const result = document.createElement("div");
+      result.id = "project-scan-assessment-result";
+      result.setAttribute("aria-live", "polite");
+
+      const findingsHeading = document.createElement("h3");
+      setText(findingsHeading, `Potential findings (${report.findings.length})`);
+      const findings = document.createElement("div");
+      const severityOrder = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+      severityOrder.forEach((severity) => {
+        const group = report.findings.filter((finding) => finding.severity === severity);
+        if (!group.length) return;
+        const groupHeading = document.createElement("h4");
+        setText(groupHeading, `${severity} (${group.length})`);
+        findings.appendChild(groupHeading);
+        group.slice(0, 100).forEach((finding) => {
+          const item = document.createElement("article");
+          item.className = "scan-finding";
+          const title = document.createElement("strong");
+          setText(title, finding.title);
+          const description = document.createElement("p");
+          setText(description, finding.description);
+          const location = document.createElement("p");
+          location.className = "result-detail";
+          setText(location, `${finding.source_file}${finding.source_location ? ` · ${finding.source_location}` : ""} · ${finding.confidence} confidence`);
+          const action = document.createElement("p");
+          setText(action, finding.next_action);
+          item.append(title, description, location, action);
+          findings.appendChild(item);
+        });
+      });
+      if (report.findings.length > 100) {
+        const more = document.createElement("p");
+        more.className = "notice";
+        setText(more, "Only the first 100 findings are shown here; the JSON report includes the complete bounded scan result.");
+        findings.appendChild(more);
+      }
+      const limitations = document.createElement("ul");
+      report.analysis_limitations.forEach((limitation) => {
+        const item = document.createElement("li");
+        setText(item, limitation);
+        limitations.appendChild(item);
+      });
+      target.append(metricsHeading, metricsNote, metricsTable, actions, result, findingsHeading, findings);
+      const limitationsHeading = document.createElement("h3");
+      setText(limitationsHeading, "Analysis limitations");
+      target.append(limitationsHeading, limitations);
+      if (report.files_skipped.length) {
+        const skipped = document.createElement("pre");
+        setText(skipped, JSON.stringify(report.files_skipped, null, 2));
+        target.append(skipped);
+      }
+    }
+
+    async function runScannedAssessment() {
+      const resultTarget = document.getElementById("project-scan-assessment-result");
+      resultTarget.replaceChildren();
+      const data = {};
+      const submittedMetrics = JSON.parse(JSON.stringify(projectScanMetrics));
+      for (const [name, metric] of Object.entries(submittedMetrics)) {
+        const input = document.getElementById(`scanned-metric-${name}`);
+        if (!input || input.value === "") {
+          setText(resultTarget, `Enter or verify a value for ${name.replaceAll("_", " ")} before assessment.`);
+          resultTarget.className = "error";
+          return;
+        }
+        if (name === "technical_debt") {
+          data[name] = input.value;
+        } else {
+          const value = Number(input.value);
+          if (!Number.isFinite(value) || value < 0 || (name === "test_coverage" && value > 100)) {
+            setText(resultTarget, `${name.replaceAll("_", " ")} must be a valid non-negative number${name === "test_coverage" ? " from 0 to 100" : ""}.`);
+            resultTarget.className = "error";
+            return;
+          }
+          if (name !== "test_coverage" && !Number.isInteger(value)) {
+            setText(resultTarget, `${name.replaceAll("_", " ")} must be a whole number.`);
+            resultTarget.className = "error";
+            return;
+          }
+          data[name] = value;
+        }
+        const initialValue = input.dataset.initialValue;
+        if (String(input.value) !== initialValue) {
+          metric.status = "manual_override";
+          metric.operator_supplied_value = data[name];
+        }
+        metric.submitted_value = data[name];
+      }
+      resultTarget.className = "notice";
+      setText(resultTarget, "Running the existing IT / PROJECT risk engine with the reviewed values…");
+      try {
+        const assessment = await api("/api/demo/assessments", {
+          method: "POST",
+          body: JSON.stringify({ industry: "IT", risk_type: "PROJECT", data })
+        });
+        const result = document.createElement("div");
+        result.className = "risk-score-panel";
+        const heading = document.createElement("div");
+        heading.className = "risk-score-heading";
+        const riskLabel = document.createElement("strong");
+        setText(riskLabel, `${assessment.risk_level} · ${assessment.decision}`);
+        const score = document.createElement("strong");
+        setText(score, new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 }).format(assessment.risk_probability));
+        heading.append(riskLabel, score);
+        const gauge = document.createElement("div");
+        gauge.className = "risk-gauge";
+        gauge.setAttribute("role", "meter");
+        gauge.setAttribute("aria-label", "Project assessment risk score");
+        gauge.setAttribute("aria-valuemin", "0");
+        gauge.setAttribute("aria-valuemax", "1");
+        gauge.setAttribute("aria-valuenow", String(assessment.risk_probability));
+        const gaugeFill = document.createElement("div");
+        gaugeFill.className = `risk-gauge-fill ${String(assessment.risk_level).toLowerCase()}`;
+        gaugeFill.style.width = `${assessment.risk_probability * 100}%`;
+        gauge.appendChild(gaugeFill);
+        const method = document.createElement("p");
+        method.className = "result-detail";
+        setText(method, `${assessment.scoring_method}: ${assessment.method_description}`);
+        const exactProbability = document.createElement("p");
+        exactProbability.className = "result-detail";
+        setText(exactProbability, `Exact backend risk_probability: ${assessment.risk_probability}`);
+        const recommendations = document.createElement("ul");
+        recommendations.className = "recommendation-list";
+        (assessment.report.recommendations || []).forEach((recommendation) => {
+          const item = document.createElement("li");
+          setText(item, recommendation);
+          recommendations.appendChild(item);
+        });
+        result.append(heading, gauge, exactProbability, method, recommendations);
+        resultTarget.replaceChildren(result);
+        resultTarget.className = "";
+        projectScanReport = {
+          ...projectScanReport,
+          metrics: submittedMetrics,
+          risk_assessment: assessment.report,
+          assessment_input_source: "reviewed scan evidence with any manual overrides explicitly marked in metrics",
+          human_review_recommended: true
+        };
+        const download = document.createElement("button");
+        download.className = "secondary";
+        download.type = "button";
+        setText(download, "Download scan and assessment JSON");
+        download.addEventListener("click", downloadProjectScanReport);
+        resultTarget.appendChild(download);
+      } catch (error) {
+        resultTarget.replaceChildren();
+        resultTarget.className = "error";
+        setText(resultTarget, error.message || String(error));
+      }
+    }
+
+    async function submitProjectScan(event) {
+      event.preventDefault();
+      const filesInput = document.getElementById("project-scan-files");
+      const status = document.getElementById("project-scan-status");
+      const button = document.getElementById("project-scan-submit");
+      const result = document.getElementById("project-scan-result");
+      result.replaceChildren();
+      if (!workspaceApiKey) {
+        setText(status, "Connect with an analyst API key before scanning.");
+        return;
+      }
+      if (!filesInput.files.length) {
+        setText(status, "Choose at least one supported file.");
+        return;
+      }
+      const form = new FormData();
+      Array.from(filesInput.files).forEach((file) => form.append("files", file, file.name));
+      button.disabled = true;
+      status.className = "notice";
+      setText(status, "Uploading and inspecting files locally…");
+      try {
+        const response = await fetch("/api/v1/project-scan", {
+          method: "POST",
+          headers: { "X-API-Key": workspaceApiKey },
+          body: form,
+          signal: AbortSignal.timeout(90000)
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body.detail || `Project scan failed (${response.status})`);
+        if (body.status !== "SUCCESS" || !body.report?.scan_id) {
+          throw new Error("The scanner response was incomplete.");
+        }
+        renderProjectScan(body.report);
+        status.className = "notice";
+        setText(status, `Scan complete · ${body.report.files_analyzed.length} file(s) analyzed. Results are not persisted on the server.`);
+      } catch (error) {
+        if (error.name === "TimeoutError") {
+          setText(status, "The scan request timed out. Try fewer or smaller files.");
+        } else if (error instanceof TypeError) {
+          setText(status, "The service could not be reached. Check your connection and retry.");
+        } else {
+          setText(status, error.message || String(error));
+        }
+        status.className = "error";
+      } finally {
+        button.disabled = !workspaceApiKey;
+      }
     }
 
     function assessmentPayload() {
@@ -783,6 +1238,7 @@
               : "A rule-based heuristic produced this score; it is not a trained-model prediction. Inputs are not causal attributions.",
             input_factors: payload.data && Object.entries(payload.data).map(([name, value]) => ({ name, value })),
             recommendation: recommendationFor(result.decision),
+            explainability: result.explainability,
             automated_check_status: result.compliance_status
           }, result.audit_id);
           await Promise.all([loadOverview(), loadAuditTable()]);
@@ -814,6 +1270,13 @@
     document.getElementById("close-workspace").addEventListener("click", () => {
       workspaceApiKey = "";
       apiKeyInput.value = "";
+      document.getElementById("project-scan-submit").disabled = true;
+      document.getElementById("project-scan-files").value = "";
+      document.getElementById("project-scan-result").replaceChildren();
+      document.getElementById("project-scan-status").replaceChildren();
+      projectScanReport = null;
+      projectScanMetrics = null;
+      setText(document.getElementById("scanner-access-status"), "Connect with an analyst API key in Staff workspace access to scan.");
       document.getElementById("close-workspace").hidden = true;
       document.getElementById("run-protected").hidden = true;
       document.querySelectorAll('.tab[data-panel="audit"], .tab[data-panel="models"]').forEach((tab) => {
@@ -845,6 +1308,7 @@
       event.preventDefault();
       await runAssessment(false);
     });
+    document.getElementById("project-scan-form").addEventListener("submit", submitProjectScan);
     document.getElementById("run-protected").addEventListener("click", () => runAssessment(true));
     document.getElementById("load-sample").addEventListener("click", fillSampleCase);
     document.getElementById("reset-form").addEventListener("click", () => {

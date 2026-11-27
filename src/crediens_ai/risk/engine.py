@@ -15,6 +15,7 @@ from src.crediens_ai.dashboard.app import DashboardApp
 from src.crediens_ai.explainability.explain import ExplanationEngine
 from src.crediens_ai.fairness.metrics import FairnessEvaluator
 from src.crediens_ai.industry.registry import IndustryRegistry
+from src.crediens_ai.modules.manufacturing import ManufacturingRiskModule
 from src.crediens_ai.reporting.reports import ReportBuilder
 
 
@@ -152,12 +153,7 @@ class RiskAssessmentEngine:
             base += data.get("velocity", 0) * 0.025
             base += max(0.0, 60.0 - data.get("account_age", 60)) * 0.003
         elif industry == "MANUFACTURING" and risk_type == "EQUIPMENT":
-            base += data.get("machine_age", 0) * 0.01
-            base += data.get("vibration", 0) * 0.08
-            base += data.get("temperature", 0) * 0.02
-            base += data.get("operating_hours", 0) / 1000.0 * 0.12
-            if data.get("maintenance_history") in {"Overdue", "Late"}:
-                base += 0.2
+            return ManufacturingRiskModule.score_equipment(data)
         elif industry == "MANUFACTURING" and risk_type == "SUPPLY_CHAIN":
             base += max(0.0, 100.0 - data.get("supplier_reliability", 100)) * 0.004
             base += data.get("delivery_delay", 0) * 0.012
@@ -227,34 +223,42 @@ class RiskAssessmentEngine:
         self,
         data: Dict[str, Any],
         module: Dict[str, Any],
-        risk_probability: float,
         risk_level: str,
         top_factors: List[str],
+        feature_contributions: Dict[str, float],
         compliance: Dict[str, Any],
     ) -> Dict[str, Any]:
         required_fields = list(module.get("features", []))
         missing_fields = [field for field in required_fields if field not in data]
-        confidence = 0.9
-        if missing_fields:
-            confidence -= min(0.5, 0.08 * len(missing_fields))
-        if risk_level == "HIGH":
-            confidence -= 0.05
-        confidence = max(0.1, min(0.99, confidence))
         factors = []
         for factor in top_factors[:5]:
             value = data.get(factor)
+            contribution = feature_contributions[factor]
             factors.append({
                 "feature": factor,
                 "value": value,
-                "evidence_strength": "strong" if factor in top_factors[:3] else "supporting",
-                "direction": "increases_risk" if value is not None else "unknown",
+                "contribution": contribution,
+                "evidence_strength": "local_shap_attribution",
+                "direction": (
+                    "increases_risk"
+                    if contribution > 0
+                    else "decreases_risk"
+                    if contribution < 0
+                    else "no_change"
+                ),
             })
         return {
-            "confidence": round(confidence, 2),
+            "confidence": None,
+            "confidence_status": "NOT_CALIBRATED",
             "missing_fields": missing_fields,
             "summary": (
-                f"{risk_level} risk assessment based on {', '.join(top_factors[:3]) or 'available indicators'} "
-                f"with {len(missing_fields)} missing required field(s)."
+                f"{risk_level} risk result includes local SHAP attributions for "
+                f"{', '.join(top_factors[:3])}."
+                if top_factors
+                else (
+                    "No feature-level attribution is available for this result; "
+                    "the submitted inputs and scoring method are available for review."
+                )
             ),
             "factors": factors,
             "policy_checks": compliance.get("checks", {}),
@@ -430,22 +434,27 @@ class RiskAssessmentEngine:
         )
         registered_model = self._registered_models.get((industry, risk_type, model_version))
         scoring_method = "HEURISTIC"
+        model_sample: Any = None
+        model_feature_columns: List[str] = []
         if payload.get("model_version") and registered_model is None:
             return {
                 "status": "INVALID_INPUT",
                 "errors": [f"Model version is not registered for {industry}/{risk_type}: {model_version}"],
             }
         if registered_model:
-            feature_columns = registered_model["feature_columns"]
-            missing_features = [feature for feature in feature_columns if feature not in data]
+            model_feature_columns = registered_model["feature_columns"]
+            missing_features = [feature for feature in model_feature_columns if feature not in data]
             if missing_features:
                 return {
                     "status": "INVALID_INPUT",
                     "errors": [f"Missing required model features: {', '.join(missing_features)}"],
                 }
-            sample = pd.DataFrame([{feature: data[feature] for feature in feature_columns}])
+            sample = pd.DataFrame([
+                {feature: data[feature] for feature in model_feature_columns}
+            ])
             if not self._uses_named_model_features(registered_model["model"]):
                 sample = sample.to_numpy()
+            model_sample = sample
             try:
                 probabilities = registered_model["model"].predict_proba(sample)
                 probability = float(probabilities[0][1])
@@ -465,9 +474,39 @@ class RiskAssessmentEngine:
         audit = self._build_audit_record(audit_payload, probability, risk_band, policy)
         audit["scoring_method"] = scoring_method
         audit_id = self.audit_store.add(audit) if persist_audit else f"demo-{uuid4()}"
-        top_factors = self._top_factors(data, industry, risk_type)
-        explanation = self.explanation_engine.shap_global([[data.get(factor, 0) for factor in top_factors]])
-        local_explanation = self.explanation_engine.lime_local([[data.get(factor, 0) for factor in top_factors]], [1])
+        global_explanation = {
+            "feature_importance": {},
+            "feature_contributions": {},
+            "top_features": [],
+            "method": "not_available",
+            "attribution_available": False,
+            "notes": (
+                "Global SHAP attribution requires representative reference data, which "
+                "is not included with this assessment."
+            ),
+        }
+        if registered_model is None:
+            local_explanation = {
+                "feature_importance": {},
+                "feature_contributions": {},
+                "top_features": [],
+                "method": "not_available",
+                "attribution_available": False,
+                "notes": (
+                    "This assessment used a rule-based heuristic; its input values are "
+                    "not model feature attributions."
+                ),
+            }
+        else:
+            local_explanation = ExplanationEngine(
+                registered_model["model"]
+            ).shap_local(model_sample, feature_names=model_feature_columns)
+        top_factors = (
+            list(local_explanation["top_features"])
+            if local_explanation["attribution_available"]
+            else []
+        )
+        feature_contributions = local_explanation.get("feature_contributions", {})
         protected_group = payload.get("protected_group")
         fairness = {
             "status": "NOT_ASSESSED",
@@ -493,7 +532,7 @@ class RiskAssessmentEngine:
             "audit": audit,
             "top_factors": top_factors,
             "explainability": {
-                "global": explanation,
+                "global": global_explanation,
                 "local": local_explanation,
             },
             "fairness": fairness,
@@ -505,7 +544,14 @@ class RiskAssessmentEngine:
         assessment["compliance_status"] = compliance["status"]
         assessment["governance"] = compliance
         assessment["model_metadata"] = self.model_metadata.get(assessment["model_version"], {})
-        assessment["evidence"] = self._build_evidence_record(data, module, probability, risk_band, top_factors, compliance)
+        assessment["evidence"] = self._build_evidence_record(
+            data,
+            module,
+            risk_band,
+            top_factors,
+            feature_contributions,
+            compliance,
+        )
         assessment["decision_trace"] = self._build_decision_trace(audit_payload, module, probability, risk_band, policy, assessment["evidence"], compliance)
         assessment["audit_id"] = audit_id
         assessment["report"] = ReportBuilder.build_json_report(assessment)
@@ -514,7 +560,3 @@ class RiskAssessmentEngine:
         if persist_audit:
             self.audit_store.update(audit_id, {**audit, **assessment})
         return assessment
-
-    def _top_factors(self, data: Dict[str, Any], industry: str, risk_type: str) -> List[str]:
-        module = self.resolve_module(industry, risk_type)
-        return [feature for feature in module.get("features", []) if feature in data]

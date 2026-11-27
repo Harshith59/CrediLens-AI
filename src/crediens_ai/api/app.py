@@ -5,7 +5,7 @@ import secrets
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -16,6 +16,8 @@ from src.crediens_ai.audit.store import AuditStore
 from src.crediens_ai.dashboard.app import DashboardApp
 from src.crediens_ai.industry.registry import IndustryRegistry
 from src.crediens_ai.models.artifacts import load_model_artifact
+from src.crediens_ai.project_scanner import ScanError, scan_uploads
+from src.crediens_ai.project_scanner.scanner import ScanLimits
 from src.crediens_ai.reporting.reports import ReportBuilder
 from src.crediens_ai.risk.engine import RiskAssessmentEngine
 
@@ -178,6 +180,42 @@ DEMO_SAMPLE_CASES: Dict[str, Dict[str, Dict[str, Any]]] = {
 }
 
 
+def _demo_recommendations(
+    industry: str,
+    risk_type: str,
+    data: Dict[str, Any],
+    decision: str,
+) -> list[str]:
+    recommendations = {
+        "HUMAN_REVIEW": "Policy requires qualified human review before any consequential decision.",
+        "MONITOR": "Monitor the reported indicators and reassess when conditions change.",
+        "APPROVE": (
+            "Configured thresholds did not trigger monitoring or human review; "
+            "independently verify the evidence before any consequential decision."
+        ),
+    }
+    actions = [recommendations[decision]]
+    if industry == "IT" and risk_type == "PROJECT":
+        if data["critical_bugs"] > 0:
+            actions.append("Triage the reported critical bugs and record remediation and verification.")
+        if data["pending_tasks"] > 0:
+            actions.append("Review pending tasks and assign owners and due dates to priority work.")
+        if data["technical_debt"] in {"High", "Critical"}:
+            actions.append("Plan incremental remediation for the reported technical-debt level.")
+    elif industry == "MANUFACTURING" and risk_type == "EQUIPMENT":
+        maintenance = data["maintenance_history"]
+        if maintenance in {"Late", "Overdue"}:
+            actions.append(
+                f"Have a qualified technician review the reported {maintenance.lower()} "
+                "maintenance status before relying on the equipment."
+            )
+        actions.append(
+            "Compare the reported vibration and temperature readings with manufacturer "
+            "limits and recent equipment baselines."
+        )
+    return actions
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     artifact_path = os.environ.get("CREDILENS_MODEL_ARTIFACT")
@@ -234,6 +272,25 @@ async def limit_demo_request_size(
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
         if payload_size > 16384:
             return JSONResponse(status_code=413, content={"detail": "Demo assessment payload exceeds 16 KB"})
+    elif request.url.path == "/api/v1/project-scan":
+        try:
+            require_role("analyst")(request.headers.get("X-API-Key"))
+        except HTTPException as error:
+            return JSONResponse(
+                status_code=error.status_code,
+                content={"detail": error.detail},
+                headers=error.headers,
+            )
+        content_length = request.headers.get("content-length")
+        if content_length is None:
+            return JSONResponse(status_code=411, content={"detail": "Content-Length is required"})
+        try:
+            payload_size = int(content_length)
+            max_upload_size = ScanLimits.from_environment().max_upload_bytes
+        except (ValueError, ScanError):
+            return JSONResponse(status_code=503, content={"detail": "Project scanner limits are not configured correctly"})
+        if payload_size > max_upload_size + 512 * 1024:
+            return JSONResponse(status_code=413, content={"detail": "Project scan request exceeds the configured upload limit"})
     return await call_next(request)
 
 
@@ -301,8 +358,8 @@ def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
     scoring_method = result["scoring_method"]
     if scoring_method == "MODEL":
         method_description = (
-            "A registered trained model produced this prediction score. Feature-level causal attribution "
-            "is not configured for this public demonstration."
+            "A registered trained model produced this score. Any SHAP attribution below "
+            "describes the model output, not causation or real-world accuracy."
         )
     else:
         method_description = (
@@ -310,23 +367,28 @@ def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
             "Inputs are listed for transparency, not as causal feature attributions."
         )
 
-    recommendations = {
-        "HUMAN_REVIEW": "Policy requires qualified human review before a real-world decision.",
-        "MONITOR": "Policy suggests monitoring and reassessing as conditions change.",
-        "APPROVE": (
-            "Configured thresholds did not trigger monitoring or human review. "
-            "Independently review the evidence before any real-world decision."
-        ),
-    }
-    explanation = {
-        "status": "LIMITED",
-        "attribution_available": False,
-        "summary": method_description,
-        "limitation": (
-            "No feature-level SHAP or LIME attribution is configured for this public report."
-        ),
-    }
-    recommendation = recommendations[result["decision"]]
+    local_explanation = result["explainability"]["local"]
+    if local_explanation["attribution_available"]:
+        explanation = {
+            **local_explanation,
+            "status": "AVAILABLE",
+            "summary": local_explanation["notes"],
+            "limitation": "SHAP attribution is not evidence of causation or model accuracy.",
+        }
+    else:
+        explanation = {
+            "status": "LIMITED",
+            "attribution_available": False,
+            "summary": method_description,
+            "limitation": local_explanation["notes"],
+        }
+    recommendations = _demo_recommendations(
+        result["industry"],
+        result["risk_type"],
+        payload.data,
+        result["decision"],
+    )
+    recommendation = recommendations[0]
     report = ReportBuilder.build_demo_json_report(
         industry=result["industry"],
         risk_type=result["risk_type"],
@@ -337,7 +399,7 @@ def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
         scoring_method=scoring_method,
         scoring_method_description=method_description,
         timestamp=result["timestamp"],
-        recommendation=recommendation,
+        recommendations=recommendations,
         explanation=explanation,
     )
     return {
@@ -354,6 +416,7 @@ def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
             for name, value in payload.data.items()
         ],
         "recommendation": recommendation,
+        "recommendations": recommendations,
         "explanation": explanation,
         "disclaimer": report["disclaimer"],
         "automated_check_status": result["compliance_status"],
@@ -362,6 +425,51 @@ def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
         "demo": True,
         "persisted": False,
     }
+
+
+async def _read_project_uploads(
+    files: list[UploadFile],
+    limits: ScanLimits,
+) -> list[tuple[str, bytes]]:
+    if not files:
+        raise ScanError("Upload at least one supported project file")
+    if len(files) > limits.max_files:
+        raise ScanError(f"Upload no more than {limits.max_files} files", 413)
+    uploads: list[tuple[str, bytes]] = []
+    total_size = 0
+    try:
+        for upload in files:
+            filename = upload.filename or ""
+            content = bytearray()
+            while chunk := await upload.read(64 * 1024):
+                total_size += len(chunk)
+                if len(content) + len(chunk) > limits.max_file_bytes:
+                    raise ScanError("An uploaded file exceeds the per-file upload limit", 413)
+                if total_size > limits.max_upload_bytes:
+                    raise ScanError("Combined upload size exceeds the configured upload limit", 413)
+                content.extend(chunk)
+            uploads.append((filename, bytes(content)))
+    finally:
+        for upload in files:
+            await upload.close()
+    return uploads
+
+
+@app.post(
+    "/api/v1/project-scan",
+    dependencies=[Depends(require_role("analyst"))],
+)
+async def project_scan(files: list[UploadFile] = File(...)) -> Dict[str, Any]:
+    limits = ScanLimits.from_environment()
+    try:
+        uploads = await _read_project_uploads(files, limits)
+        report = scan_uploads(uploads, limits)
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
+    return {"status": "SUCCESS", "report": report}
 
 
 @app.get("/api/model-info", dependencies=[Depends(require_role("analyst"))])

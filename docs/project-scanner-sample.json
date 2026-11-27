@@ -1,0 +1,204 @@
+{
+  "report_type": "PROJECT_SCAN",
+  "schema_version": "1.0",
+  "scan_id": "synthetic-example-not-a-real-scan",
+  "timestamp": "2026-01-01T12:00:00+00:00",
+  "demo": false,
+  "project_type": [
+    "FastAPI",
+    "pytest"
+  ],
+  "languages": [
+    "Python"
+  ],
+  "project_structure": {
+    "file_count": 4,
+    "has_source_code": true,
+    "has_tests": true,
+    "has_documentation": true,
+    "has_dependency_manifest": true,
+    "top_level_paths": [
+      "README.md",
+      "requirements.txt",
+      "src",
+      "tests"
+    ]
+  },
+  "tests": {
+    "files_detected": [
+      "tests/test_app.py"
+    ],
+    "frameworks_detected": [
+      "pytest"
+    ],
+    "test_configuration_files": [],
+    "execution_status": "NOT_RUN"
+  },
+  "uploaded_filenames": [
+    "synthetic-project.zip"
+  ],
+  "supported_upload_types": [
+    ".csv",
+    ".docx",
+    ".markdown",
+    ".md",
+    ".pdf",
+    ".txt",
+    ".zip"
+  ],
+  "files_analyzed": [
+    "README.md",
+    "requirements.txt",
+    "src/app.py",
+    "tests/test_app.py"
+  ],
+  "files_skipped": [],
+  "manifests": [
+    {
+      "file": "requirements.txt",
+      "kind": "pip_requirements",
+      "status": "parsed",
+      "dependency_count": 2,
+      "dependencies": [
+        "fastapi",
+        "pytest"
+      ]
+    }
+  ],
+  "test_reports": [],
+  "scanner_tools": {
+    "built_in_scanner": "CrediLens Project Scanner 1.0",
+    "document_parser_versions": {
+      "pypdf": "example-version",
+      "python-docx": "example-version"
+    },
+    "dependency_vulnerability_scanner": null,
+    "static_analysis_tool": null
+  },
+  "dependency_vulnerability_analysis": {
+    "status": "UNAVAILABLE",
+    "reason": "No vulnerability scanner and trusted vulnerability database are configured."
+  },
+  "static_analysis": {
+    "status": "NOT_CONFIGURED",
+    "tools": [],
+    "todo_detection": "local literal search",
+    "secret_detection": "limited local patterns; not a verified secret scanner"
+  },
+  "metrics": {
+    "team_size": {
+      "value": 4,
+      "status": "evidence_found",
+      "evidence": [
+        {
+          "value": 4,
+          "source_file": "README.md",
+          "source_location": "line:3",
+          "extraction_method": "explicit labeled value in supplied document",
+          "evidence_type": "directly_observed",
+          "validation_status": "validated"
+        }
+      ]
+    },
+    "bug_count": {
+      "value": 2,
+      "status": "evidence_found",
+      "evidence": [
+        {
+          "value": 2,
+          "source_file": "defects.csv",
+          "source_location": "rows:2,3",
+          "extraction_method": "count of CSV records explicitly classified as bugs/defects",
+          "evidence_type": "derived_from_records",
+          "validation_status": "validated"
+        }
+      ]
+    },
+    "critical_bugs": {
+      "value": 1,
+      "status": "evidence_found",
+      "evidence": [
+        {
+          "value": 1,
+          "source_file": "defects.csv",
+          "source_location": "rows:2",
+          "extraction_method": "count of defect rows explicitly marked critical",
+          "evidence_type": "derived_from_records",
+          "validation_status": "validated"
+        }
+      ]
+    },
+    "pending_tasks": {
+      "value": 1,
+      "status": "evidence_found",
+      "evidence": [
+        {
+          "value": 1,
+          "source_file": "tasks.csv",
+          "source_location": "rows:2",
+          "extraction_method": "count of task rows with recognized pending/completed statuses",
+          "evidence_type": "derived_from_records",
+          "validation_status": "validated"
+        }
+      ]
+    },
+    "test_coverage": {
+      "value": 82.5,
+      "status": "evidence_found",
+      "evidence": [
+        {
+          "value": 82.5,
+          "source_file": "coverage.json",
+          "source_location": "document:totals.percent_covered",
+          "extraction_method": "parsed machine-generated coverage report",
+          "evidence_type": "directly_observed",
+          "validation_status": "validated"
+        }
+      ]
+    },
+    "technical_debt": {
+      "value": "Medium",
+      "status": "evidence_found",
+      "evidence": [
+        {
+          "value": "Medium",
+          "source_file": "README.md",
+          "source_location": "line:4",
+          "extraction_method": "explicit labeled value in supplied document",
+          "evidence_type": "directly_observed",
+          "validation_status": "validated"
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "finding_id": "synthetic-finding-001",
+      "title": "TODO note requires review",
+      "description": "An unfinished-work marker was found; this is not a confirmed defect.",
+      "category": "unfinished_work",
+      "severity": "LOW",
+      "confidence": "HIGH",
+      "source_file": "src/app.py",
+      "source_location": "line:12",
+      "detection_method": "literal TODO/FIXME/XXX text search",
+      "next_action": "Ask the owner whether the note is still relevant and create a tracked task if needed."
+    }
+  ],
+  "documented_facts": [],
+  "severity_criteria": {
+    "LOW": "An explicit TODO/FIXME/XXX marker; informational and not a confirmed defect.",
+    "MEDIUM": "A limited credential-like pattern; unverified, with matched secret values omitted.",
+    "HIGH": "Not assigned; no configured analyzer can substantiate this level.",
+    "CRITICAL": "Not assigned; no configured analyzer can substantiate this level."
+  },
+  "analysis_limitations": [
+    "This static evidence scan does not execute source code, tests, installers, or build commands.",
+    "No dependency vulnerability database or dedicated static-analysis tool is configured; dependency safety is not established.",
+    "Findings are preliminary and require human verification; an empty findings list does not mean the project is secure or defect-free.",
+    "Uploaded bytes and extracted text are not persisted by the scanner; audit history is not created."
+  ],
+  "analysis_budget_seconds": 10,
+  "human_review_recommended": true,
+  "disclaimer": "Synthetic sample only. Automated evidence extraction is preliminary and must be verified. This report does not establish software security, quality, compliance, or readiness."
+}

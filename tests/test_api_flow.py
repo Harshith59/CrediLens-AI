@@ -1,14 +1,29 @@
 import os
 import json
+import io
+import zipfile
 from unittest.mock import patch
 import unittest
 
+import pandas as pd
 from fastapi.testclient import TestClient
+from sklearn.ensemble import RandomForestClassifier
 
+from src.crediens_ai.audit.store import AuditStore
 from src.crediens_ai.api.app import app, engine
 
 
 class ApiFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.original_audit_store = engine.audit_store
+        engine.audit_store = AuditStore()
+
+    @classmethod
+    def tearDownClass(cls):
+        engine.audit_store.close()
+        engine.audit_store = cls.original_audit_store
+
     def setUp(self):
         self.auth_environment = patch.dict(os.environ, {
             "CREDILENS_API_KEYS": (
@@ -63,6 +78,10 @@ class ApiFlowTests(unittest.TestCase):
         demo_modules_response = self.client.get("/api/demo/modules")
         protected_response = self.client.get("/api/config/modules")
         private_audit_response = self.client.get("/api/audit")
+        reviewer_action_response = self.client.post(
+            "/api/audit/private-id/review",
+            json={"final_decision": "APPROVED"},
+        )
         dashboard_response = self.client.get("/dashboard")
 
         self.assertEqual(catalog_response.status_code, 200)
@@ -79,7 +98,10 @@ class ApiFlowTests(unittest.TestCase):
                 self.assertEqual(set(module["sample"]), set(module["features"]))
         self.assertEqual(protected_response.status_code, 401)
         self.assertEqual(private_audit_response.status_code, 401)
+        self.assertEqual(reviewer_action_response.status_code, 401)
         self.assertEqual(dashboard_response.status_code, 200)
+        self.assertIn('setAttribute("role", "meter")', dashboard_response.text)
+        self.assertIn("Exact backend value (JSON risk_probability)", dashboard_response.text)
 
     def test_public_demo_assessment_uses_real_engine_without_private_audit_writes(self):
         self.client.headers.pop("X-API-Key")
@@ -127,8 +149,11 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(report["timestamp"], assessment["timestamp"])
         self.assertIn("Synthetic demonstration only", report["disclaimer"])
         self.assertFalse(report["explanation"]["attribution_available"])
+        self.assertIn("not model feature attributions", report["explanation"]["limitation"])
         self.assertTrue(report["explanation"]["summary"])
-        self.assertEqual(report["recommendations"], [assessment["recommendation"]])
+        self.assertEqual(report["recommendations"][0], assessment["recommendation"])
+        self.assertIn("Triage the reported critical bugs", report["recommendations"][1])
+        self.assertEqual(assessment["recommendations"], report["recommendations"])
         self.assertNotIn("audit_id", report)
         self.assertNotIn("api_key", report)
         self.assertNotIn("credentials", report)
@@ -138,6 +163,119 @@ class ApiFlowTests(unittest.TestCase):
         self.assertFalse(assessment["persisted"])
         self.assertNotIn("audit_id", assessment)
         self.assertEqual(engine.audit_store.count(), audit_count_before)
+
+    def test_public_demo_repeated_assessments_return_consistent_unpersisted_results(self):
+        self.client.headers.pop("X-API-Key")
+        sample = self.client.get("/api/demo/modules").json()["modules"]["MANUFACTURING"]["EQUIPMENT"]["sample"]
+        audit_count_before = engine.audit_store.count()
+
+        results = [
+            self.client.post("/api/demo/assessments", json={
+                "industry": "MANUFACTURING",
+                "risk_type": "EQUIPMENT",
+                "data": sample,
+            })
+            for _ in range(2)
+        ]
+
+        for response in results:
+            self.assertEqual(response.status_code, 200, response.text)
+        first, second = (response.json() for response in results)
+        for result in (first, second):
+            report = result["report"]
+            self.assertEqual(result["risk_probability"], report["risk_probability"])
+            self.assertEqual(result["risk_level"], report["risk_level"])
+            self.assertEqual(result["decision"], report["decision"])
+            self.assertEqual(result["recommendations"], report["recommendations"])
+            self.assertIn("overdue maintenance", " ".join(result["recommendations"]).lower())
+            self.assertEqual(result["input_factors"], [
+                {"name": name, "value": value} for name, value in sample.items()
+            ])
+            self.assertFalse(result["persisted"])
+        self.assertEqual(first["risk_probability"], second["risk_probability"])
+        self.assertEqual(first["risk_level"], second["risk_level"])
+        self.assertEqual(first["decision"], second["decision"])
+        self.assertEqual(engine.audit_store.count(), audit_count_before)
+
+    def test_project_scan_requires_analyst_auth_and_returns_safe_json_evidence(self):
+        self.client.headers.pop("X-API-Key")
+        unauthenticated = self.client.post(
+            "/api/v1/project-scan",
+            files={"files": ("notes.md", b"Team size: 3", "text/markdown")},
+        )
+        self.assertEqual(unauthenticated.status_code, 401)
+        self.client.headers["X-API-Key"] = "local-analyst-key-123456789012345678901234"
+
+        response = self.client.post(
+            "/api/v1/project-scan",
+            files={"files": ("notes.md", b"Team size: 3\nAPI_KEY='sk_live_secret_value_12345'", "text/markdown")},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()["report"]
+        self.assertTrue(response.headers["content-type"].startswith("application/json"))
+        self.assertEqual(report["report_type"], "PROJECT_SCAN")
+        self.assertEqual(report["metrics"]["team_size"]["value"], 3)
+        self.assertIn("notes.md", report["files_analyzed"])
+        self.assertNotIn("sk_live_secret_value_12345", json.dumps(report))
+        self.assertIn("Download scan JSON", self.client.get("/dashboard").text)
+        self.assertEqual(json.loads(response.text)["report"]["scan_id"], report["scan_id"])
+
+    def test_project_scan_uses_existing_engine_and_does_not_persist_uploaded_data(self):
+        project = io.BytesIO()
+        with zipfile.ZipFile(project, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(
+                "README.md",
+                b"Team size: 8\nBug count: 4\nCritical bugs: 1\n"
+                b"Pending tasks: 3\nTechnical debt: Medium\n",
+            )
+            archive.writestr("coverage.json", b'{"totals":{"percent_covered":72}}')
+
+        audit_count_before = engine.audit_store.count()
+        scan_response = self.client.post(
+            "/api/v1/project-scan",
+            files={"files": ("synthetic-project.zip", project.getvalue(), "application/zip")},
+        )
+        self.assertEqual(scan_response.status_code, 200, scan_response.text)
+        metrics = scan_response.json()["report"]["metrics"]
+        assessment_inputs = {name: record["value"] for name, record in metrics.items()}
+        self.assertEqual(set(assessment_inputs.values()), {8, 4, 1, 3, 72, "Medium"})
+
+        assessment_response = self.client.post(
+            "/api/demo/assessments",
+            json={"industry": "IT", "risk_type": "PROJECT", "data": assessment_inputs},
+        )
+        self.assertEqual(assessment_response.status_code, 200, assessment_response.text)
+        assessment = assessment_response.json()
+        expected = engine.evaluate(
+            {"industry": "IT", "risk_type": "PROJECT", "data": assessment_inputs},
+            persist_audit=False,
+        )
+        self.assertEqual(assessment["risk_probability"], expected["risk_probability"])
+        self.assertEqual(assessment["risk_level"], expected["risk_level"])
+        self.assertEqual(assessment["decision"], expected["decision"])
+        self.assertEqual(engine.audit_store.count(), audit_count_before)
+
+    def test_project_scan_rejects_malformed_or_unsupported_uploads(self):
+        malformed_zip = self.client.post(
+            "/api/v1/project-scan",
+            files={"files": ("bad.zip", b"not a ZIP", "application/zip")},
+        )
+        unsupported = self.client.post(
+            "/api/v1/project-scan",
+            files={"files": ("installer.exe", b"do not run", "application/octet-stream")},
+        )
+        self.assertEqual(malformed_zip.status_code, 400)
+        self.assertEqual(unsupported.status_code, 400)
+
+    def test_project_scan_enforces_configured_upload_bytes(self):
+        with patch.dict(os.environ, {"CREDILENS_SCAN_MAX_UPLOAD_BYTES": "20"}):
+            response = self.client.post(
+                "/api/v1/project-scan",
+                files={"files": ("notes.txt", b"x" * 21, "text/plain")},
+            )
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("upload limit", response.json()["detail"].lower())
 
     def test_public_demo_rejects_credentials_and_private_fields(self):
         self.client.headers.pop("X-API-Key")
@@ -169,7 +307,16 @@ class ApiFlowTests(unittest.TestCase):
 
         self.assertEqual(downloaded_report["inputs"], sample)
         self.assertEqual(downloaded_report["report_type"], "PUBLIC_DEMO")
+        self.assertEqual(
+            downloaded_report["risk_probability"],
+            response.json()["risk_probability"],
+        )
+        self.assertEqual(downloaded_report["risk_level"], response.json()["risk_level"])
         self.assertEqual(downloaded_report["decision"], "HUMAN_REVIEW")
+        self.assertEqual(
+            downloaded_report["recommendations"],
+            response.json()["recommendations"],
+        )
         self.assertIn("Do not use this result", downloaded_report["disclaimer"])
 
     def test_public_demo_report_labels_registered_trained_model_prediction(self):
@@ -209,6 +356,49 @@ class ApiFlowTests(unittest.TestCase):
         self.assertIn("trained model", assessment["method_description"])
         self.assertIn("trained model", assessment["report"]["scoring_method_description"])
         self.assertEqual(assessment["report"]["scoring_method"], "MODEL")
+        self.assertFalse(assessment["report"]["explanation"]["attribution_available"])
+        self.assertIn("unsupported", assessment["report"]["explanation"]["limitation"])
+
+    def test_public_report_includes_shap_when_it_explains_model_probability(self):
+        model = RandomForestClassifier(n_estimators=20, random_state=42)
+        model.fit(
+            pd.DataFrame({"team_size": [0, 10, 20, 30]}),
+            [0, 0, 1, 1],
+        )
+        previous_models = engine._registered_models
+        engine._registered_models = previous_models.copy()
+        self.addCleanup(setattr, engine, "_registered_models", previous_models)
+        engine.register_model(
+            industry="IT",
+            risk_type="PROJECT",
+            model_version="project-risk-v1",
+            model=model,
+            feature_columns=["team_size"],
+        )
+        self.client.headers.pop("X-API-Key")
+        sample = self.client.get("/api/demo/modules").json()["modules"]["IT"]["PROJECT"]["sample"]
+
+        response = self.client.post("/api/demo/assessments", json={
+            "industry": "IT",
+            "risk_type": "PROJECT",
+            "data": sample,
+        })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        assessment = response.json()
+        explanation = assessment["report"]["explanation"]
+        self.assertTrue(explanation["attribution_available"])
+        self.assertEqual(explanation["method"], "shap")
+        self.assertEqual(explanation["output_scale"], "positive_class_probability")
+        self.assertEqual(
+            explanation["output_value"],
+            assessment["risk_probability"],
+        )
+        self.assertAlmostEqual(
+            explanation["baseline_value"]
+            + sum(explanation["feature_contributions"].values()),
+            assessment["risk_probability"],
+        )
 
     def test_every_public_demo_module_accepts_its_synthetic_sample(self):
         self.client.headers.pop("X-API-Key")
