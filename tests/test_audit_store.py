@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import sqlite3
 
-from src.crediens_ai.audit.store import AuditStore
+from credilens_ai.audit.store import AuditStore
 
 
 class AuditStoreTests(unittest.TestCase):

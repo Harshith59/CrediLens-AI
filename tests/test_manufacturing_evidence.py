@@ -9,8 +9,8 @@ from openpyxl import Workbook
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from src.crediens_ai.api.app import app
-from src.crediens_ai.manufacturing_evidence import analyze_manufacturing_uploads
+from credilens_ai.api.app import app
+from credilens_ai.manufacturing_evidence import analyze_manufacturing_uploads
 
 
 def _xlsx(rows: list[list[object]]) -> bytes:

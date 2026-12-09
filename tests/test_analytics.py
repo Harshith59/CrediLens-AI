@@ -5,9 +5,9 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from src.crediens_ai.analytics import build_graph_payload
-from src.crediens_ai.audit.store import AuditStore
-from src.crediens_ai.api.app import app, engine
+from credilens_ai.analytics import build_graph_payload
+from credilens_ai.audit.store import AuditStore
+from credilens_ai.api.app import app, engine
 
 
 class AnalyticsGraphTests(unittest.TestCase):

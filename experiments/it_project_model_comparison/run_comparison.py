@@ -23,9 +23,9 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.class_weight import compute_sample_weight
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from src.crediens_ai.data.pipeline import SyntheticDataBuilder
+from credilens_ai.data.pipeline import SyntheticDataBuilder
 
 
 EXPERIMENT_DIR = Path(__file__).resolve().parent

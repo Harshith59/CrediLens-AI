@@ -1,7 +1,7 @@
 import unittest
 
-from src.crediens_ai.modules.manufacturing import ManufacturingRiskModule
-from src.crediens_ai.risk.engine import RiskAssessmentEngine
+from credilens_ai.modules.manufacturing import ManufacturingRiskModule
+from credilens_ai.risk.engine import RiskAssessmentEngine
 
 
 class ManufacturingModuleTests(unittest.TestCase):

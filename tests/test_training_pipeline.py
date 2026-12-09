@@ -1,7 +1,7 @@
 import unittest
 
-from src.crediens_ai.data.pipeline import SyntheticDataBuilder
-from src.crediens_ai.models.trainer import RiskModelTrainer
+from credilens_ai.data.pipeline import SyntheticDataBuilder
+from credilens_ai.models.trainer import RiskModelTrainer
 
 
 class TrainingPipelineTests(unittest.TestCase):

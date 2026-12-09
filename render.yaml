@@ -5,7 +5,7 @@ services:
     plan: free
     region: oregon
     buildCommand: python -m pip install --require-hashes -r requirements.lock
-    startCommand: python start_server.py
+    startCommand: python scripts/start_server.py
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION

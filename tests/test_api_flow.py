@@ -6,14 +6,15 @@ from unittest.mock import patch
 import unittest
 
 import pandas as pd
+from pypdf import PdfReader
 from sklearn.compose import ColumnTransformer
 from fastapi.testclient import TestClient
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-from src.crediens_ai.audit.store import AuditStore
-from src.crediens_ai.api.app import app, engine
+from credilens_ai.audit.store import AuditStore
+from credilens_ai.api.app import app, engine
 
 
 class ApiFlowTests(unittest.TestCase):
@@ -42,10 +43,11 @@ class ApiFlowTests(unittest.TestCase):
         })
         self.auth_environment.start()
         self.client = TestClient(app)
+        self.client.__enter__()
         self.client.headers["X-API-Key"] = "local-analyst-key-123456789012345678901234"
 
     def tearDown(self):
-        self.client.close()
+        self.client.__exit__(None, None, None)
         self.auth_environment.stop()
 
     def test_predict_and_explain_endpoints(self):
@@ -184,8 +186,24 @@ class ApiFlowTests(unittest.TestCase):
         self.assertIn('class="app-shell"', dashboard_response.text)
         self.assertIn('aria-label="Primary navigation"', dashboard_response.text)
         self.assertIn("Assessment history", dashboard_response.text)
-        self.assertIn("Review extracted values", dashboard_response.text)
+        self.assertIn("Review the extracted values", dashboard_response.text)
+        self.assertIn("Answer one question at a time", dashboard_response.text)
+        self.assertIn('addEventListener("click", continueToQuestions)', dashboard_response.text)
+        self.assertIn('addEventListener("click", advanceIntakeQuestion)', dashboard_response.text)
+        self.assertIn('addEventListener("click", markCurrentQuestionUnknown)', dashboard_response.text)
         self.assertIn('data-panel="project-scanner"', dashboard_response.text)
+        self.assertIn("chart.js@4.4.7", dashboard_response.text)
+        self.assertIn("Use dark mode", dashboard_response.text)
+        self.assertIn('aria-pressed="false"', dashboard_response.text)
+        self.assertIn("Flagged benchmark transactions", dashboard_response.text)
+        self.assertIn("Credit assessment inputs", dashboard_response.text)
+        self.assertIn("Security signals supplied", dashboard_response.text)
+        self.assertIn("Equipment readings and records", dashboard_response.text)
+        self.assertIn("Supplier and inventory signals", dashboard_response.text)
+        self.assertIn("View chart data as an accessible table", dashboard_response.text)
+        self.assertIn("usesSharedReport", dashboard_response.text)
+        self.assertIn("What to do next", dashboard_response.text)
+        self.assertIn("Download PDF", dashboard_response.text)
         for service_name in (
             "Credit Risk",
             "Fraud Risk",
@@ -232,6 +250,11 @@ class ApiFlowTests(unittest.TestCase):
             "inputs",
             "explanation",
             "recommendations",
+            "model_reasons",
+            "fairness_audit",
+            "training_metrics",
+            "model_comparison",
+            "derived_factors",
         })
         self.assertEqual(report["inputs"], sample)
         self.assertEqual(report["industry"], "IT")
@@ -506,6 +529,70 @@ class ApiFlowTests(unittest.TestCase):
         )
         self.assertIn("Do not use this result", downloaded_report["disclaimer"])
 
+    def test_public_project_pdf_report_is_downloadable_and_unpersisted(self):
+        self.client.headers.pop("X-API-Key")
+        sample = self.client.get("/api/demo/modules").json()["modules"]["IT"]["PROJECT"]["sample"]
+        assessment_response = self.client.post("/api/demo/assessments", json={
+            "industry": "IT",
+            "risk_type": "PROJECT",
+            "data": sample,
+        })
+        self.assertEqual(assessment_response.status_code, 200, assessment_response.text)
+        assessment_report = assessment_response.json()["report"]
+        pdf_payload = {
+            key: assessment_report[key]
+            for key in (
+                "report_type",
+                "demo",
+                "disclaimer",
+                "data_source",
+                "industry",
+                "risk_type",
+                "risk_probability",
+                "risk_level",
+                "decision",
+                "scoring_method",
+                "scoring_method_description",
+                "timestamp",
+                "inputs",
+                "recommendations",
+            )
+        }
+        audit_count_before = engine.audit_store.count()
+
+        pdf_response = self.client.post("/api/demo/reports/pdf", json=pdf_payload)
+
+        self.assertEqual(pdf_response.status_code, 200, pdf_response.text)
+        self.assertEqual(pdf_response.headers["content-type"], "application/pdf")
+        self.assertIn("attachment", pdf_response.headers["content-disposition"])
+        self.assertTrue(pdf_response.content.startswith(b"%PDF-"))
+        pdf_text = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf_response.content)).pages)
+        self.assertIn("IT / PROJECT", pdf_text)
+        self.assertIn("What to do next", pdf_text)
+        self.assertIn("Rule-based scoring", pdf_text)
+        self.assertIn("Synthetic demonstration only", pdf_text)
+        self.assertEqual(engine.audit_store.count(), audit_count_before)
+
+    def test_public_project_pdf_report_validates_untrusted_payload(self):
+        self.client.headers.pop("X-API-Key")
+        response = self.client.post("/api/demo/reports/pdf", json={
+            "report_type": "PUBLIC_DEMO",
+            "demo": True,
+            "disclaimer": "Demo only",
+            "data_source": "Synthetic demonstration inputs",
+            "industry": "IT",
+            "risk_type": "PROJECT",
+            "risk_probability": 1.5,
+            "risk_level": "HIGH",
+            "decision": "HUMAN_REVIEW",
+            "scoring_method": "HEURISTIC",
+            "scoring_method_description": "Rule-based heuristic",
+            "timestamp": "now",
+            "inputs": {},
+            "recommendations": [],
+        })
+        self.assertEqual(response.status_code, 422)
+
     def test_public_demo_report_labels_registered_trained_model_prediction(self):
         class DemoProbabilityModel:
             def predict_proba(self, values):
@@ -730,6 +817,7 @@ class ApiFlowTests(unittest.TestCase):
         report_response = self.client.get(f"/api/reports/{audit_id}/json")
         html_report_response = self.client.get(f"/api/reports/{audit_id}/html")
         png_report_response = self.client.get(f"/api/reports/{audit_id}/png")
+        pdf_report_response = self.client.get(f"/api/reports/{audit_id}/pdf")
         audit_list_response = self.client.get("/api/audit?industry=BANKING&limit=5")
         dashboard_response = self.client.get("/dashboard")
         self.assertEqual(report_response.status_code, 200)
@@ -738,6 +826,8 @@ class ApiFlowTests(unittest.TestCase):
         self.assertTrue(html_report_response.text.startswith("<html>"))
         self.assertEqual(png_report_response.status_code, 200)
         self.assertEqual(png_report_response.content[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(pdf_report_response.status_code, 200)
+        self.assertTrue(pdf_report_response.content.startswith(b"%PDF-"))
         self.assertEqual(audit_list_response.status_code, 200)
         self.assertTrue(all(item["industry"] == "BANKING" for item in audit_list_response.json()["items"]))
         self.assertEqual(dashboard_response.status_code, 200)

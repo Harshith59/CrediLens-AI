@@ -8,9 +8,9 @@ import zipfile
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from src.crediens_ai.api.app import app
-from src.crediens_ai.project_scanner import ScanError
-from src.crediens_ai.project_scanner.cyber import scan_cyber_uploads
+from credilens_ai.api.app import app
+from credilens_ai.project_scanner import ScanError
+from credilens_ai.project_scanner.cyber import scan_cyber_uploads
 
 
 def make_xlsx(rows: list[list[object]]) -> bytes:

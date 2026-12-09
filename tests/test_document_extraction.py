@@ -9,9 +9,9 @@ from openpyxl import Workbook
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
-from src.crediens_ai.api.app import app, engine
-from src.crediens_ai.document_extraction import extract_service_documents
-from src.crediens_ai.file_uploads import ScanError, list_upload_policies
+from credilens_ai.api.app import app, engine
+from credilens_ai.document_extraction import extract_service_documents
+from credilens_ai.file_uploads import ScanError, list_upload_policies
 
 
 _SERVICE_EXAMPLES = {
@@ -153,7 +153,7 @@ class DocumentExtractionTests(unittest.TestCase):
     def test_local_ocr_preserves_recognition_confidence_and_reports_unavailable_engine(self):
         recognized_lines = [("page:1:line:1:bbox:1,2,30,10", "Income: 75000", 92.4)]
         with patch(
-            "src.crediens_ai.document_extraction._ocr_file",
+            "credilens_ai.document_extraction._ocr_file",
             return_value=recognized_lines,
         ):
             report = extract_service_documents("BANKING", "CREDIT", [("scan.png", _png())])
@@ -165,7 +165,7 @@ class DocumentExtractionTests(unittest.TestCase):
         self.assertEqual(report["ocr"]["status"], "OCR_USED")
 
         with patch(
-            "src.crediens_ai.document_extraction._ocr_file",
+            "credilens_ai.document_extraction._ocr_file",
             side_effect=ScanError("Local Tesseract OCR is not installed or is not on PATH."),
         ):
             unavailable = extract_service_documents("BANKING", "CREDIT", [("scan.png", _png())])
@@ -176,7 +176,7 @@ class DocumentExtractionTests(unittest.TestCase):
     def test_scanned_pages_in_mixed_text_pdfs_are_sent_to_local_ocr(self):
         recognized_lines = [("page:2:line:1:bbox:1,2,30,10", "Loan amount: 10000", 83.0)]
         with patch(
-            "src.crediens_ai.document_extraction._ocr_file",
+            "credilens_ai.document_extraction._ocr_file",
             return_value=recognized_lines,
         ) as ocr_file:
             report = extract_service_documents(
@@ -192,7 +192,7 @@ class DocumentExtractionTests(unittest.TestCase):
     def test_scanned_pdf_success_does_not_leave_a_stale_parse_failure(self):
         recognized_lines = [("page:1:line:1:bbox:1,2,30,10", "Income: 50000", 92.0)]
         with patch(
-            "src.crediens_ai.document_extraction._ocr_file",
+            "credilens_ai.document_extraction._ocr_file",
             return_value=recognized_lines,
         ):
             report = extract_service_documents(

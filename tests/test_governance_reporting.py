@@ -1,7 +1,7 @@
 import unittest
 
-from src.crediens_ai.reporting.reports import ReportBuilder
-from src.crediens_ai.risk.engine import RiskAssessmentEngine
+from credilens_ai.reporting.reports import ReportBuilder
+from credilens_ai.risk.engine import RiskAssessmentEngine
 
 
 class GovernanceAndReportingTests(unittest.TestCase):

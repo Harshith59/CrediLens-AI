@@ -6,10 +6,10 @@ from unittest.mock import patch
 import joblib
 from fastapi.testclient import TestClient
 
-from src.crediens_ai.api.app import app, engine
-from src.crediens_ai.data.pipeline import SyntheticDataBuilder
-from src.crediens_ai.models.artifacts import load_model_artifact, save_model_artifact
-from src.crediens_ai.models.trainer import RiskModelTrainer
+from credilens_ai.api.app import app, engine
+from credilens_ai.data.pipeline import SyntheticDataBuilder
+from credilens_ai.models.artifacts import load_model_artifact, save_model_artifact
+from credilens_ai.models.trainer import RiskModelTrainer
 
 
 class ModelArtifactTests(unittest.TestCase):

@@ -6,8 +6,8 @@ import zlib
 
 from fastapi.testclient import TestClient
 
-from src.crediens_ai.api.app import app
-from src.crediens_ai.file_uploads import (
+from credilens_ai.api.app import app
+from credilens_ai.file_uploads import (
     ScanError,
     get_upload_policy,
     list_upload_policies,
@@ -232,7 +232,9 @@ class ServiceUploadApiTests(unittest.TestCase):
         self.assertIn("reviewed the source references", response.text)
         self.assertIn("renderUniversalDocumentEvidence", response.text)
         self.assertIn("Local OCR", response.text)
-        self.assertIn("Equipment questions", response.text)
-        self.assertIn("Supply chain questions", response.text)
-        self.assertIn("Skip / unknown", response.text)
-        self.assertIn("Unknown values stay blank", response.text)
+        self.assertIn("intake-progress-bar", response.text)
+        self.assertIn("intake-dont-know", response.text)
+        self.assertIn("intake-previous", response.text)
+        self.assertIn("guided-feature-answer", response.text)
+        self.assertIn(".intake-actions[hidden] { display: none; }", response.text)
+        self.assertIn("Don't know", response.text)

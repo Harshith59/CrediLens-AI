@@ -13,8 +13,8 @@ from openpyxl import Workbook
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject
 
-from src.crediens_ai.project_scanner import ScanError, scan_uploads
-from src.crediens_ai.project_scanner.scanner import ScanLimits
+from credilens_ai.project_scanner import ScanError, scan_uploads
+from credilens_ai.project_scanner.scanner import ScanLimits
 
 
 def make_zip(entries: list[tuple[str, bytes | zipfile.ZipInfo]]) -> bytes:
@@ -281,7 +281,7 @@ class ProjectScannerTests(unittest.TestCase):
         self.assertIn("coverage value is outside", report["files_skipped"][0]["reason"].lower())
 
     def test_scan_budget_is_enforced_between_files(self) -> None:
-        with patch("src.crediens_ai.project_scanner.scanner.time.monotonic", side_effect=[10.0, 12.0, 12.0]):
+        with patch("credilens_ai.project_scanner.scanner.time.monotonic", side_effect=[10.0, 12.0, 12.0]):
             with self.assertRaisesRegex(ScanError, "analysis time limit"):
                 scan_uploads([("notes.txt", b"content")], ScanLimits(max_analysis_seconds=1))
 
@@ -306,7 +306,7 @@ class ProjectScannerTests(unittest.TestCase):
 class UploadCleanupTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        from src.crediens_ai.api.app import _read_project_uploads
+        from credilens_ai.api.app import _read_project_uploads
 
         cls.read_uploads = staticmethod(_read_project_uploads)
 

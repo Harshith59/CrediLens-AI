@@ -1,8 +1,8 @@
 import unittest
 
-from src.crediens_ai.config.platform import get_module_config
-from src.crediens_ai.config import DEFAULT_MODEL_METADATA
-from src.crediens_ai.risk.engine import RiskAssessmentEngine
+from credilens_ai.config.platform import get_module_config
+from credilens_ai.config import DEFAULT_MODEL_METADATA
+from credilens_ai.risk.engine import RiskAssessmentEngine
 
 
 class ConfigHooksTests(unittest.TestCase):
@@ -26,8 +26,8 @@ class ConfigHooksTests(unittest.TestCase):
             ("IT", "OPERATIONAL"): "operational-risk-v1",
             ("MANUFACTURING", "EQUIPMENT"): "equipment-risk-v1",
             ("MANUFACTURING", "SUPPLY_CHAIN"): "equipment-risk-v1",
-            ("BANKING", "CREDIT"): "credit-risk-v1",
-            ("BANKING", "FRAUD"): "credit-risk-v1",
+            ("BANKING", "CREDIT"): "credit-risk-v2",
+            ("BANKING", "FRAUD"): "fraud-risk-v2",
         }
         for (industry, risk_type), model_version in expected.items():
             config = get_module_config(industry, risk_type)

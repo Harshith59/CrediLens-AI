@@ -4,9 +4,9 @@ import warnings
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 
-from src.crediens_ai.data.pipeline import SyntheticDataBuilder
-from src.crediens_ai.models.trainer import RiskModelTrainer
-from src.crediens_ai.risk.engine import RiskAssessmentEngine
+from credilens_ai.data.pipeline import SyntheticDataBuilder
+from credilens_ai.models.trainer import RiskModelTrainer
+from credilens_ai.risk.engine import RiskAssessmentEngine
 
 
 class RiskPlatformTests(unittest.TestCase):
@@ -49,6 +49,62 @@ class RiskPlatformTests(unittest.TestCase):
         self.assertEqual(result["status"], "SUCCESS")
         self.assertLess(result["risk_probability"], 0.5)
         self.assertIn(result["risk_level"], ["LOW", "MEDIUM"])
+
+    def test_credit_model_input_derives_loan_to_income_ratio(self):
+        class ProbabilityCapture:
+            def predict_proba(self, values):
+                self.values = values
+                return [[0.7, 0.3]]
+
+        model = ProbabilityCapture()
+        self.engine.register_model(
+            "BANKING",
+            "CREDIT",
+            "credit-risk-v2",
+            model,
+            [
+                "income",
+                "loan_amount",
+                "loan_to_income_ratio",
+                "employment_years",
+                "credit_history_length",
+                "prior_default",
+                "loan_purpose",
+            ],
+        )
+        result = self.engine.evaluate({
+            "industry": "BANKING",
+            "risk_type": "CREDIT",
+            "data": {
+                "income": 60000,
+                "loan_amount": 12000,
+                "employment_years": 5,
+                "credit_history_length": 8,
+                "prior_default": "N",
+                "loan_purpose": "PERSONAL",
+            },
+        }, persist_audit=False)
+
+        self.assertEqual(result["scoring_method"], "MODEL")
+        self.assertAlmostEqual(model.values[0, 2], 0.2)
+
+    def test_credit_v2_uses_explicit_heuristic_when_model_is_unregistered(self):
+        result = self.engine.evaluate({
+            "industry": "BANKING",
+            "risk_type": "CREDIT",
+            "data": {
+                "income": 60000,
+                "loan_amount": 12000,
+                "employment_years": 5,
+                "credit_history_length": 8,
+                "prior_default": "N",
+                "loan_purpose": "PERSONAL",
+            },
+        }, persist_audit=False)
+
+        self.assertEqual(result["scoring_method"], "HEURISTIC")
+        self.assertEqual(result["model_version"], "credit-risk-v2")
+        self.assertFalse(result["explainability"]["local"]["attribution_available"])
 
     def test_module_policy_bands_control_risk_classification(self):
         credit_result = self.engine.evaluate({

@@ -26,7 +26,7 @@ def test_start_server_uses_configured_port(
         lambda application, **kwargs: captured.update(kwargs),
     )
 
-    script_path = Path(__file__).resolve().parents[1] / "start_server.py"
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "start_server.py"
     runpy.run_path(str(script_path), run_name="__main__")
 
     assert captured == {"host": "0.0.0.0", "port": expected_port}

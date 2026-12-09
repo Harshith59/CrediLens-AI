@@ -4,13 +4,14 @@ from unittest.mock import patch
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from src.crediens_ai.explainability import explain
-from src.crediens_ai.explainability.explain import ExplanationEngine
-from src.crediens_ai.fairness.metrics import FairnessEvaluator
-from src.crediens_ai.models.trainer import WeightedLateFusionModel
+from credilens_ai.explainability import explain
+from credilens_ai.explainability.explain import ExplanationEngine
+from credilens_ai.fairness.metrics import FairnessEvaluator
+from credilens_ai.models.trainer import WeightedLateFusionModel
 
 
 class ExplainabilityAndFairnessTests(unittest.TestCase):
@@ -83,6 +84,34 @@ class ExplainabilityAndFairnessTests(unittest.TestCase):
         global_result = ExplanationEngine(pipeline).shap_global(X)
         self.assertTrue(global_result["attribution_available"], global_result["notes"])
         self.assertEqual(set(global_result["feature_importance"]), {"amount", "category"})
+
+    def test_logistic_pipeline_shap_contributions_match_probability(self):
+        X = pd.DataFrame({
+            "income": [10000, 20000, 30000, 40000, 50000, 60000, 70000, 80000],
+            "purpose": ["personal", "medical", "personal", "education", "medical", "education", "personal", "venture"],
+        })
+        y = [1, 1, 0, 1, 0, 0, 0, 0]
+        model = WeightedLateFusionModel(
+            {"logistic": Pipeline([
+                ("preprocessor", ColumnTransformer([
+                    ("numeric", StandardScaler(), ["income"]),
+                    ("categorical", OneHotEncoder(handle_unknown="ignore"), ["purpose"]),
+                ])),
+                ("classifier", LogisticRegression(max_iter=1000, random_state=42)),
+            ]).fit(X, y)},
+            {"logistic": 1.0},
+        )
+        model.shap_background = X.copy()
+
+        result = ExplanationEngine(model).shap_local(X.iloc[[1]], ["income", "purpose"])
+
+        self.assertTrue(result["attribution_available"], result["notes"])
+        self.assertEqual(result["output_scale"], "positive_class_probability")
+        self.assertAlmostEqual(
+            result["baseline_value"] + sum(result["feature_contributions"].values()),
+            model.predict_proba(X.iloc[[1]])[0, 1],
+            places=4,
+        )
 
     def test_weighted_fusion_explanation_matches_combined_model_probability(self):
         X = pd.DataFrame({"signal": [0, 1, 2, 3, 4, 5]})
