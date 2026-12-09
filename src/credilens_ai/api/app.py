@@ -26,6 +26,7 @@ from credilens_ai.file_uploads import (
     validate_service_uploads,
 )
 from credilens_ai.industry.registry import IndustryRegistry
+from credilens_ai.intake import IntakeSession, QuestionMapper, get_intake_config
 from credilens_ai.models.artifacts import load_model_artifact
 from credilens_ai.manufacturing_evidence import analyze_manufacturing_uploads
 from credilens_ai.project_scanner import ScanError, scan_uploads
@@ -130,6 +131,20 @@ class ReviewDecisionRequest(BaseModel):
 
     reviewer_comment: str | None = Field(default=None, max_length=2000)
     final_decision: Literal["APPROVED", "REJECTED", "APPROVED_WITH_CONDITIONS", "ESCALATED"]
+
+
+class IntakeAnswerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answers: Dict[str, Any] = Field(default_factory=dict, max_length=20)
+
+
+class IntakeReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    extracted_metrics: Dict[str, Dict[str, Any]] = Field(default_factory=dict, max_length=20)
+    question_answers: Dict[str, Any] = Field(default_factory=dict, max_length=20)
+    manual_overrides: Dict[str, Any] = Field(default_factory=dict, max_length=20)
 
 
 def require_role(required_role: Literal["analyst", "reviewer"]):
@@ -865,6 +880,170 @@ async def validate_uploads(
 @app.post("/api/demo/assessments")
 def demo_assessment(payload: DemoAssessmentRequest) -> Dict[str, Any]:
     return _public_assessment(payload.industry, payload.risk_type, payload.data)
+
+
+@app.get("/api/intake/fields/{industry}/{risk_type}")
+def intake_fields(industry: str, risk_type: str) -> Dict[str, Any]:
+    configs = get_intake_config(industry, risk_type)
+    if not configs:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Smart Intake is not configured for {industry.upper()}/{risk_type.upper()}.",
+        )
+    return {
+        "industry": industry.upper(),
+        "risk_type": risk_type.upper(),
+        "fields": [
+            {
+                "model_field": cfg.model_field,
+                "accessibility": cfg.accessibility.value,
+                "label": cfg.label,
+                "input_type": cfg.input_type.value,
+                "question": cfg.question,
+                "unit": cfg.unit,
+                "options": cfg.options,
+                "min_val": cfg.min_val,
+                "max_val": cfg.max_val,
+                "step": cfg.step,
+                "blocker_message": cfg.blocker_message,
+                "doc_sources": cfg.doc_sources,
+                "guidance": cfg.guidance,
+                "partial_ok": cfg.partial_ok,
+            }
+            for cfg in configs
+        ],
+    }
+
+
+@app.post("/api/intake/extract/{industry}/{risk_type}")
+async def intake_extract(
+    industry: str,
+    risk_type: str,
+    files: list[UploadFile] = File(...),
+    approved_critical_severities: str | None = Query(default=None),
+) -> Dict[str, Any]:
+    try:
+        policy = get_upload_policy(industry, risk_type)
+        uploads = await _read_service_uploads(
+            files,
+            policy["max_files"],
+            policy["max_file_bytes"],
+            policy["max_total_bytes"],
+        )
+        sev_list = (
+            [s.strip() for s in approved_critical_severities.split(",") if s.strip()]
+            if approved_critical_severities
+            else None
+        )
+        extraction = extract_service_documents(
+            industry,
+            risk_type,
+            uploads,
+            approved_critical_severities=sev_list,
+        )
+        review = IntakeSession().evaluate(
+            industry,
+            risk_type,
+            extracted_metrics=extraction.get("metrics"),
+        )
+        return {
+            "extraction": extraction,
+            "review": review.to_dict(),
+        }
+    except ScanError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    finally:
+        for upload in files:
+            await upload.close()
+
+
+@app.post("/api/intake/answer/{industry}/{risk_type}")
+def intake_answer(
+    industry: str,
+    risk_type: str,
+    payload: IntakeAnswerRequest,
+) -> Dict[str, Any]:
+    if not get_intake_config(industry, risk_type):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Smart Intake is not configured for {industry.upper()}/{risk_type.upper()}.",
+        )
+    mapped = QuestionMapper().map_answers(industry, risk_type, payload.answers)
+    return {
+        "industry": industry.upper(),
+        "risk_type": risk_type.upper(),
+        "mapped_values": [
+            {
+                "model_field": item.model_field,
+                "value": item.value,
+                "source_label": item.source_label,
+                "computation_trace": item.computation_trace,
+                "is_valid": item.is_valid,
+                "error": item.error,
+            }
+            for item in mapped
+        ],
+    }
+
+
+@app.post("/api/intake/review/{industry}/{risk_type}")
+def intake_review(
+    industry: str,
+    risk_type: str,
+    payload: IntakeReviewRequest,
+) -> Dict[str, Any]:
+    try:
+        review = IntakeSession().evaluate(
+            industry,
+            risk_type,
+            extracted_metrics=payload.extracted_metrics,
+            question_answers=payload.question_answers,
+            manual_overrides=payload.manual_overrides,
+        )
+        return review.to_dict()
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.post("/api/intake/submit/{industry}/{risk_type}")
+def intake_submit(
+    industry: str,
+    risk_type: str,
+    payload: IntakeReviewRequest,
+) -> Dict[str, Any]:
+    try:
+        review = IntakeSession().evaluate(
+            industry,
+            risk_type,
+            extracted_metrics=payload.extracted_metrics,
+            question_answers=payload.question_answers,
+            manual_overrides=payload.manual_overrides,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+    if not review.ready_to_submit:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Assessment cannot proceed until all required and technical-evidence fields are resolved.",
+                "missing_fields": review.missing_fields,
+                "blocked_fields": review.blocked_fields,
+                "invalid_fields": review.invalid_fields,
+            },
+        )
+
+    result = _public_assessment(
+        industry,
+        risk_type,
+        review.model_input,
+        source_context="SMART_INTAKE",
+    )
+    result["intake_summary"] = {
+        "source_summary": review.source_summary,
+        "evidence_status": review.evidence_status,
+    }
+    return result
 
 
 @app.post("/api/demo/project-assessments")

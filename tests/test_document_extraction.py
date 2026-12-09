@@ -19,6 +19,7 @@ _SERVICE_EXAMPLES = {
     ("BANKING", "FRAUD"): ("Transaction amount: 125", "transaction_amount", 125),
     ("IT", "PROJECT"): ("Team size: 5", "team_size", 5),
     ("IT", "CYBER"): ("Failed login attempts: 12", "failed_logins", 12),
+    ("IT", "OPERATIONAL"): ("failed_deployments\n2\n", "failed_deployments", 2),
     ("MANUFACTURING", "EQUIPMENT"): ("Machine age: 7", "machine_age", 7),
     ("MANUFACTURING", "SUPPLY_CHAIN"): ("Delivery delay: 3", "delivery_delay", 3),
 }
@@ -101,14 +102,15 @@ class DocumentExtractionTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
 
-    def test_all_six_service_routes_extract_existing_model_fields_without_inference(self):
+    def test_all_service_routes_extract_existing_model_fields_without_inference(self):
         original_evaluate = engine.evaluate
         with patch.object(engine, "evaluate", wraps=original_evaluate) as evaluate:
             for service, (content, feature, expected) in _SERVICE_EXAMPLES.items():
                 industry, risk_type = service
+                filename = "evidence.csv" if risk_type == "OPERATIONAL" else "evidence.txt"
                 response = self.client.post(
                     f"/api/demo/document-extraction/{industry}/{risk_type}",
-                    files={"files": ("evidence.txt", content.encode(), "text/plain")},
+                    files={"files": (filename, content.encode(), "text/plain")},
                 )
                 with self.subTest(service=service):
                     self.assertEqual(response.status_code, 200, response.text)
@@ -118,7 +120,7 @@ class DocumentExtractionTests(unittest.TestCase):
                     self.assertTrue(report["human_review_required"])
                     self.assertEqual(report["metrics"][feature]["value"], expected)
                     evidence = report["metrics"][feature]["evidence"][0]
-                    self.assertEqual(evidence["source_document"], "evidence.txt")
+                    self.assertEqual(evidence["source_document"], filename)
                     self.assertEqual(evidence["validation_status"], "review_required")
                     self.assertIn("confidence", evidence)
                     self.assertIn("source_location", evidence)
@@ -216,7 +218,7 @@ class DocumentExtractionTests(unittest.TestCase):
         self.assertTrue(any("PyMuPDF" in item["reason"] for item in report["files_skipped"]))
 
     def test_all_upload_policies_remain_valid_for_extraction(self):
-        self.assertEqual(len(list_upload_policies()), 6)
+        self.assertEqual(len(list_upload_policies()), 7)
         for industry, risk_type in _SERVICE_EXAMPLES:
             with self.subTest(service=(industry, risk_type)):
                 response = self.client.post(

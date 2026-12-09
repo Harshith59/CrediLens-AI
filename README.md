@@ -31,7 +31,7 @@ Run tests with `python -m pip install -r requirements-dev.txt` followed by `pyth
 | Banking | Fraud Risk | A transaction's simulation step, amount, and type | PaySim-trained benchmark model; labelled heuristic fallback |
 | IT | Project Risk | Project delivery inputs such as bugs, tasks, coverage, and technical debt | Existing scoring path; the optional synthetic artifact is not included |
 | IT | Cyber Risk | Reported vulnerabilities, failed logins, patch age, and MFA coverage | Rule-based heuristic |
-| IT | Operational Risk | Operational software and delivery indicators | Rule-based heuristic; document extraction is not configured |
+| IT | Operational Risk | Operational software, delivery indicators, and coverage | Rule-based heuristic; Smart Intake supports coverage reports and issue CSVs |
 | Manufacturing | Equipment Risk | Recorded machine readings and maintenance history | Rule-based heuristic |
 | Manufacturing | Supply Chain Risk | Supplier reliability, delivery delays, inventory, and supplier concentration | Rule-based heuristic |
 
@@ -40,6 +40,7 @@ The Resume Checker and Project Scanner are additional tools, not risk-scoring se
 ## Features
 
 - Guided assessments with synthetic samples, optional document intake, extracted-value review, and explicit confirmation.
+- Smart Intake can calculate supported values from issue and transaction CSVs, coverage reports, SARIF, security logs, machine records, and supplier data. Critical-bug severity labels require user approval.
 - Reports with risk bands, plain-language next steps, charts, model explanations where supported, and PDF/JSON downloads.
 - Public demo data is synthetic and is not written to protected audit history.
 - Optional protected workspace for tenant-scoped audit and review endpoints.

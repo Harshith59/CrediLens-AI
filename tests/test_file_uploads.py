@@ -92,9 +92,9 @@ _FIXTURES = {
 
 
 class ServiceUploadValidationTests(unittest.TestCase):
-    def test_allowed_and_rejected_format_matrix_for_all_six_services(self):
+    def test_allowed_and_rejected_format_matrix_for_all_services(self):
         policies = list_upload_policies()
-        self.assertEqual(len(policies), 6)
+        self.assertEqual(len(policies), 7)
         extensions = set(_FIXTURES)
 
         for policy in policies:
@@ -114,7 +114,7 @@ class ServiceUploadValidationTests(unittest.TestCase):
                             validate_service_uploads(*service, upload)
 
     def test_disallowed_services_do_not_receive_upload_policies(self):
-        for service in (("IT", "OPERATIONAL"), ("UNKNOWN", "CREDIT")):
+        for service in (("UNKNOWN", "CREDIT"), ("IT", "UNKNOWN")):
             with self.subTest(service=service):
                 with self.assertRaises(ScanError):
                     get_upload_policy(*service)
@@ -165,7 +165,7 @@ class ServiceUploadApiTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
 
-    def test_policy_api_lists_only_the_six_configured_upload_services(self):
+    def test_policy_api_lists_all_configured_upload_services(self):
         response = self.client.get("/api/upload-policies")
         self.assertEqual(response.status_code, 200, response.text)
         services = {
@@ -177,6 +177,7 @@ class ServiceUploadApiTests(unittest.TestCase):
             ("BANKING", "FRAUD"),
             ("IT", "PROJECT"),
             ("IT", "CYBER"),
+            ("IT", "OPERATIONAL"),
             ("MANUFACTURING", "EQUIPMENT"),
             ("MANUFACTURING", "SUPPLY_CHAIN"),
         })
@@ -211,7 +212,7 @@ class ServiceUploadApiTests(unittest.TestCase):
 
     def test_upload_api_rejects_invalid_services_and_oversized_requests(self):
         unsupported = self.client.post(
-            "/api/demo/uploads/IT/OPERATIONAL",
+            "/api/demo/uploads/UNKNOWN/CREDIT",
             files={"files": ("notes.txt", b"sample", "text/plain")},
         )
         oversized = self.client.post(
