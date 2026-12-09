@@ -104,7 +104,22 @@ Check source terms before redistributing data or model artifacts. Third-party Py
 
 ## Configuration and security
 
-The demo needs no secret. To enable protected routes, set `CREDILENS_API_KEYS` in the deployment environment to a JSON object mapping each API key (at least 32 characters) to a principal such as `{"role":"analyst","subject":"team","tenant_id":"team"}`. Use a securely generated key; never put API keys, `.env` files, private keys, audit databases, or customer data in Git. The repository ignores common secret and local-data files; confirm the staged diff and secret scan before publishing.
+The demo needs no secret. To enable protected routes, set `CREDILENS_API_KEYS` in the deployment environment to a JSON object mapping each API key (at least 32 characters) to a principal such as `{"role":"analyst","subject":"team","tenant_id":"team"}`.
+
+Generate a setup value without writing it to the repository:
+
+```powershell
+python scripts\generate_staff_keys.py
+```
+
+Use the generated JSON as the `CREDILENS_API_KEYS` deployment environment value. For a local process, set the environment variable and start the app in the same PowerShell process:
+
+```powershell
+$env:CREDILENS_API_KEYS = '<generated JSON>'
+python scripts\start_server.py
+```
+
+Use a securely generated key; never put API keys, `.env` files, private keys, audit databases, or customer data in Git. The repository ignores common secret and local-data files; confirm the staged diff and secret scan before publishing.
 
 The Render blueprint uses `requirements.lock`, starts `scripts/start_server.py`, and checks `/health`. The free service is for prototypes: its filesystem and SQLite history are not durable.
 
